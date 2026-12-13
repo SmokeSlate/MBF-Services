@@ -1125,7 +1125,7 @@ function renderAdminPage_(rows) {
     var sk = state.sortKey, sd = state.sortDir;
     rows.sort(function(a,b){
       var va=a[sk]||'', vb=b[sk]||'';
-      return va<vb ? sd : va>vb ? -sd : 0;
+      return va < vb ? -sd : va > vb ? sd : 0;
     });
     return rows;
   }
