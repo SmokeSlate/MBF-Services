@@ -24,6 +24,10 @@ The old host `logs.sm0ke.org` answers CORS preflights directly and returns HTTP 
 
 Production base URL: `https://logs.mbf.tools`
 
+## Follow-up requests
+
+Send a nonempty `question` of up to 4,000 characters. Optional `history` accepts up to ten messages. Each message needs a `user` or `assistant` role and a string `content` of up to 4,000 characters. The Worker forwards just these two fields and supplies its own system message. Invalid requests return 400 before consuming quota.
+
 ## Bot lookup
 
 [logs_lookup.py](examples/logs_lookup.py) resolves a shared code with `GET /message/<code>` and falls back to `GET /summary/<code>?format=text`. From the repository root, run `python -m unittest discover -s logs/examples/tests` to check both paths using mock responses.

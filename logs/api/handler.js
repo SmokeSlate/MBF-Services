@@ -521,8 +521,17 @@ async function handleFollowup(request, env, code, corsHeaders) {
     return jsonResponse({ ok: false, error: 'Payload must be a JSON object.' }, 400, corsHeaders);
   }
   const question = typeof body.question === 'string' ? body.question.trim() : '';
-  if (!question) {
-    return jsonResponse({ ok: false, error: 'question is required.' }, 400, corsHeaders);
+  if (!question || question.length > 4000) {
+    return jsonResponse({ ok: false, error: 'question must contain 1–4000 characters.' }, 400, corsHeaders);
+  }
+  const { history = [] } = body;
+  if (!Array.isArray(history) || history.length > 10 || history.some(message =>
+    !message || !['user', 'assistant'].includes(message.role) ||
+    typeof message.content !== 'string' || message.content.length > 4000)) {
+    return jsonResponse({
+      ok: false,
+      error: 'history must contain at most 10 user or assistant messages of up to 4000 characters each.',
+    }, 400, corsHeaders);
   }
 
   const ip = request.headers.get('CF-Connecting-IP')
@@ -554,11 +563,6 @@ async function handleFollowup(request, env, code, corsHeaders) {
   if (!raw) {
     return jsonResponse({ ok: false, error: `No log found for code ${code}.` }, 404, corsHeaders);
   }
-
-  // Accept up to last 10 prior messages for context (5 exchanges)
-  const history = Array.isArray(body.history)
-    ? body.history.slice(-10).filter(m => m && typeof m.role === 'string' && typeof m.content === 'string')
-    : [];
 
   const record = JSON.parse(raw);
 
@@ -598,7 +602,7 @@ async function runFollowupChat(env, record, question, history) {
 
   const messages = [
     { role: 'system', content: systemPrompt },
-    ...history,
+    ...history.map(({ role, content }) => ({ role, content })),
     { role: 'user', content: question },
   ];
 
