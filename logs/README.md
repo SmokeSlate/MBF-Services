@@ -28,6 +28,10 @@ Production base URL: `https://logs.mbf.tools`
 
 Send a nonempty `question` of up to 4,000 characters. Optional `history` accepts up to ten messages. Each message needs a `user` or `assistant` role and a string `content` of up to 4,000 characters. The Worker forwards just these two fields and supplies its own system message. Invalid requests return 400 before consuming quota.
 
+Each IP gets ten requests in a 60-second window. The next request returns HTTP 429 with `Retry-After` in seconds. If storage or the limiter is unavailable, the Worker returns 503 before contacting the model.
+
+The `FOLLOWUP_LIMITER` binding uses the `FollowupLimiter` Durable Object. The `v2-followup-limiter` migration follows `v1-support-session`. Keep both migrations in order. The previous KV counters expire on their own. The first request after rollout starts a fresh window.
+
 ## Bot lookup
 
 [logs_lookup.py](examples/logs_lookup.py) resolves a shared code with `GET /message/<code>` and falls back to `GET /summary/<code>?format=text`. From the repository root, run `python -m unittest discover -s logs/examples/tests` to check both paths using mock responses.
@@ -123,7 +127,7 @@ reference. It is not deployed and must not be used for new changes.
 
 ## Remote support
 
-The debug Android client and the guest page share a `SupportSession` Durable Object. Keep the `SUPPORT_SESSIONS` binding and the `v1-support-session` SQLite migration together. Compare the migration history with the deployed Worker and [MBF-Tools #25](https://github.com/SmokeSlate/MBF-Tools/pull/25) before deploying.
+The debug Android client and the guest page share a `SupportSession` Durable Object. Keep the `SUPPORT_SESSIONS` binding and the `v1-support-session` SQLite migration together. The follow-up limiter uses a separate class and storage namespace.
 
 For a local owner and guest test, run `npx wrangler dev --local --port 8788` in `logs/`. In another terminal in the same directory run `node scripts/support-http.mjs`.
 

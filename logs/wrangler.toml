@@ -11,9 +11,17 @@ id = "99d2d10849dc4644beeaffe5ffad70c3"
 name = "SUPPORT_SESSIONS"
 class_name = "SupportSession"
 
+[[durable_objects.bindings]]
+name = "FOLLOWUP_LIMITER"
+class_name = "FollowupLimiter"
+
 [[migrations]]
 tag = "v1-support-session"
 new_sqlite_classes = ["SupportSession"]
+
+[[migrations]]
+tag = "v2-followup-limiter"
+new_sqlite_classes = ["FollowupLimiter"]
 
 # Set OPENROUTER_API_KEY as a Worker secret:  wrangler secret put OPENROUTER_API_KEY
 # Get a free key at https://openrouter.ai/keys

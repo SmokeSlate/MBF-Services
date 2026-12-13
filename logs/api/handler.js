@@ -538,35 +538,35 @@ async function handleFollowup(request, env, code, corsHeaders) {
     || request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim()
     || 'unknown';
 
-  // Check IP ban first
-  const ban = await getIpBan(env, ip);
-  if (ban) {
-    return jsonResponse({
-      ok: false,
-      error: 'Your IP has been banned from AI chat due to policy violations.',
-      bannedUntil: ban.bannedUntil,
-    }, 403, corsHeaders);
-  }
+  let raw;
+  try {
+    const ban = await env.LOGS.get(`ipban:${ip}`, { type: 'json' });
+    if (ban) {
+      return jsonResponse({
+        ok: false,
+        error: 'Your IP has been banned from AI chat due to policy violations.',
+        bannedUntil: ban.bannedUntil,
+      }, 403, corsHeaders);
+    }
 
-  // Rate limit: 10 requests per minute per IP
-  const rateResult = await checkAndIncrementRateLimit(env, ip);
-  if (!rateResult.allowed) {
-    return jsonResponse({
-      ok: false,
-      error: 'Rate limit exceeded — maximum 10 questions per minute.',
-      retryAfter: rateResult.retryAfter,
-    }, 429, { ...corsHeaders, 'Retry-After': String(rateResult.retryAfter) });
+    const rate = await checkAndIncrementRateLimit(env, ip);
+    if (!rate.allowed) {
+      return jsonResponse({
+        ok: false,
+        error: 'Rate limit exceeded — maximum 10 questions per minute.',
+        retryAfter: rate.retryAfter,
+      }, 429, { ...corsHeaders, 'Retry-After': String(rate.retryAfter) });
+    }
+    raw = await env.LOGS.get(`log:${code}`);
+  } catch {
+    return jsonResponse({ ok: false, error: 'Follow-up storage unavailable. Try again later.' }, 503, corsHeaders);
   }
-
-  // Load the log record for context
-  const raw = await env.LOGS.get(`log:${code}`);
   if (!raw) {
     return jsonResponse({ ok: false, error: `No log found for code ${code}.` }, 404, corsHeaders);
   }
 
-  const record = JSON.parse(raw);
-
   try {
+    const record = JSON.parse(raw);
     const result = await runFollowupChat(env, record, question, history);
 
     if (result.isAbuse) {
@@ -659,24 +659,38 @@ function isOffTopicAbuse(question) {
 // ─── Rate limiting & IP banning ───────────────────────────────────────────────
 
 async function checkAndIncrementRateLimit(env, ip) {
-  const key = `ratelimit:${ip}`;
-  const now = Date.now();
-
-  const stored = await env.LOGS.get(key, { type: 'json' }).catch(() => null);
-  const windowActive = stored && stored.resetAt > now;
-  const count = windowActive ? stored.count : 0;
-  const resetAt = windowActive ? stored.resetAt : now + 60_000;
-
-  if (count >= 10) {
-    return { allowed: false, retryAfter: Math.ceil((resetAt - now) / 1000) };
-  }
-
-  await env.LOGS.put(key, JSON.stringify({ count: count + 1, resetAt }), { expirationTtl: 61 });
-  return { allowed: true, remaining: 9 - count };
+  const id = env.FOLLOWUP_LIMITER.idFromName(ip);
+  const response = await env.FOLLOWUP_LIMITER.get(id).fetch('https://limiter/consume', { method: 'POST' });
+  if (!response.ok) throw new Error('Rate limiter unavailable');
+  return response.json();
 }
 
-async function getIpBan(env, ip) {
-  return env.LOGS.get(`ipban:${ip}`, { type: 'json' }).catch(() => null);
+// One Durable Object per IP serializes the counter across Worker isolates.
+export class FollowupLimiter {
+  constructor(state) { this.storage = state.storage; }
+
+  async fetch() {
+    const result = await this.storage.transaction(async txn => {
+      const now = Date.now();
+      const stored = await txn.get('window');
+      const active = stored && stored.resetAt > now;
+      const count = active ? stored.count : 0;
+      const resetAt = active ? stored.resetAt : now + 60_000;
+      if (count >= 10) return { allowed: false, retryAfter: Math.ceil((resetAt - now) / 1000) };
+      await txn.put('window', { count: count + 1, resetAt });
+      // Bound storage lifetime for inactive IPs.
+      if (!active) await txn.setAlarm(resetAt);
+      return { allowed: true, remaining: 9 - count };
+    });
+    return Response.json(result);
+  }
+
+  async alarm() {
+    await this.storage.transaction(async txn => {
+      const stored = await txn.get('window');
+      if (stored && stored.resetAt <= Date.now()) await txn.delete('window');
+    });
+  }
 }
 
 async function banIp(env, ip, reason) {

@@ -19,6 +19,7 @@ Use Node.js 24 and npm. Install ffprobe for chat media uploads. From the reposit
 npm ci --prefix logs
 npm ci --prefix chat
 npm run check --prefix logs
+python -m unittest discover -s logs/examples/tests
 node --test staff/test.mjs chat-worker/discord.test.mjs
 npm test --prefix chat
 logs/node_modules/.bin/wrangler deploy --dry-run --config chat-worker/wrangler.toml --outdir .wrangler-check
