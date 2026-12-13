@@ -1,4 +1,4 @@
-"""
+r"""
 Drop-in bot script for shared MBF log lookups.
 
 Suggested /script set configuration:
@@ -14,12 +14,15 @@ This script uses the helper environment documented by the bot platform:
 - match
 """
 
+import asyncio
+
+
 LOOKUP_EMOJI = "🔎"
 SUCCESS_EMOJI = "✅"
 FAILURE_EMOJI = "❌"
 MESSAGE_LIMIT = 1800
-GAS_BASE_URL = "https://script.google.com/macros/s/AKfycbyS2gK65EMJxFi5_yzOZtBNpXRF-AOqfVIeo-aoMRNseZ62oSDuJkyBfWulY_dDoAs60Q/exec"
-DIAGNOSE_URL = "https://wiki.sm0ke.org/fix?log="
+LOGS_BASE_URL = "https://logs.mbf.tools"
+DIAGNOSE_URL = "https://wiki.mbf.tools/fix/?log="
 
 
 def _status(response):
@@ -95,7 +98,7 @@ async def _main():
     try:
         message_response = await _maybe_await(
             http_request(
-                f"{GAS_BASE_URL}?action=message&code={code}",
+                f"{LOGS_BASE_URL}/message/{code}",
                 timeout=15,
             )
         )
@@ -110,7 +113,7 @@ async def _main():
 
         summary_response = await _maybe_await(
             http_request(
-                f"{GAS_BASE_URL}?action=summary&code={code}&format=text",
+                f"{LOGS_BASE_URL}/summary/{code}?format=text",
                 timeout=15,
             )
         )
@@ -121,13 +124,13 @@ async def _main():
             reply(
                 f"Could not fetch the full message view for `{code}`.\n\n"
                 f"{summary_body}\n\n"
-                f"Viewer: https://logs.mbf.tools/{code}\n"
+                f"Viewer: {LOGS_BASE_URL}/{code}\n"
                 f"🔍 AI Diagnosis: {DIAGNOSE_URL}{code}"
             )
         else:
             reply(
                 f"Could not find shared logs for `{code}`.\n\n"
-                f"Viewer: https://logs.mbf.tools/{code}\n"
+                f"Viewer: {LOGS_BASE_URL}/{code}\n"
                 f"🔍 AI Diagnosis: {DIAGNOSE_URL}{code}"
             )
         react(FAILURE_EMOJI)

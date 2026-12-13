@@ -29,6 +29,8 @@ jobs:
           npm ci --prefix chat
       - name: Test logs and check the Worker bundle
         run: npm run check --prefix logs
+      - name: Check the log lookup example
+        run: python3 -m unittest discover -s logs/examples/tests
       - name: Test staff and player chat
         run: |
           node --check staff/main.mjs

@@ -24,6 +24,10 @@ The old host `logs.sm0ke.org` answers CORS preflights directly and returns HTTP 
 
 Production base URL: `https://logs.mbf.tools`
 
+## Bot lookup
+
+[logs_lookup.py](examples/logs_lookup.py) resolves a shared code with `GET /message/<code>` and falls back to `GET /summary/<code>?format=text`. From the repository root, run `python -m unittest discover -s logs/examples/tests` to check both paths using mock responses.
+
 ## Storage
 
 The `LOGS` Cloudflare KV binding stores records under `log:<code>` for 30 days.
