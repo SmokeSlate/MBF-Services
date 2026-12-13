@@ -43,5 +43,5 @@ export async function syncRevision(result, previous, staff = false) {
       if ([400, 401, 403].includes(response.status)) break
     } catch { /* Replay the same revision after a network interruption. */ }
   }
-  throw new Error('SmokeBot could not apply revision ' + message.id)
+  throw new Error('Discord relay could not apply revision ' + message.id)
 }

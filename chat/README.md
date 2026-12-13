@@ -41,7 +41,7 @@ docker compose restart tunnel  # after changing tunnel.yml
 curl -f http://127.0.0.1:8791/health
 ```
 
-The gateway on mm-1 mounts `revision.key` read-only for UID 1000. This credential is the hex HMAC-SHA256 of the UTF-8 string `bss-visitor-revisions-v1` using the SmokeBot bridge secret as the key. Provision it over SSH from the bot server when rotating the bridge secret. Never copy the full bridge secret to mm-1. SmokeBot restricts this credential to revising web messages in the configured support channel. It resolves the conversation ID to a thread itself.
+The gateway on mm-1 mounts `revision.key` read-only for UID 1000. This credential is the hex HMAC-SHA256 of the UTF-8 string `bss-visitor-revisions-v1` using the Discord bridge secret as the key. Provision it over SSH from the bot server when rotating the bridge secret. Never copy the full bridge secret to mm-1. The Discord relay restricts this credential to revising web messages in the configured support channel. It resolves the conversation ID to a thread itself.
 
 For local development, install Node 24 and ffprobe, then run `npm ci`, `npm test` and `npm start`. Set `CHAT_WORKER` to a test Worker before sending messages. By default the service connects to live support.
 

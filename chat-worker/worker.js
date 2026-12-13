@@ -1405,7 +1405,7 @@ function applySnippet(snippet, args, meta) {
 }
 
 function relayMessageToDiscord(message, env, ctx) {
-  if (!message?.text || !env.SMOKEBOT_API_URL || !env.DISCORD_BRIDGE_KEY) {
+  if (!message?.text || !env.DISCORD_RELAY_URL || !env.DISCORD_BRIDGE_KEY) {
     return;
   }
   const task = relayMessageToDiscordThread(message, env).catch((error) => {
@@ -1436,7 +1436,7 @@ async function relayMessageToDiscordThread(message, env) {
   // Replaying the same revision is safe even if Discord received the first request.
   for (let attempt = 0; ; attempt++) {
     try {
-      await smokeBotRequest(env, body, "PUT");
+      await discordRelayRequest(env, body, "PUT");
       return;
     } catch (error) {
       if (attempt === 2) throw error;
@@ -1452,14 +1452,14 @@ async function createDiscordConversationThread(env, conversation, firstMessage) 
     `Chat ID: \`${sanitizeDiscordCode(conversation.id)}\``,
     "Reply inside this thread. Messages in the parent channel are not sent to the web chat.",
   ].join("\n");
-  const created = await smokeBotRequest(env, {
+  const created = await discordRelayRequest(env, {
     starterContent,
     threadName: buildDiscordThreadName(conversation, firstMessage),
   });
   const threadId = stringField(created.threadId);
   const starterMessageId = stringField(created.starterMessageId);
   if (!threadId) {
-    throw new Error("SmokeBot did not return a thread ID");
+    throw new Error("Discord relay did not return a thread ID");
   }
 
   await env.DB.prepare(
@@ -1470,8 +1470,8 @@ async function createDiscordConversationThread(env, conversation, firstMessage) 
   return threadId;
 }
 
-async function smokeBotRequest(env, body, method = "POST") {
-  const baseUrl = String(env.SMOKEBOT_API_URL || "").replace(/\/+$/, "");
+async function discordRelayRequest(env, body, method = "POST") {
+  const baseUrl = String(env.DISCORD_RELAY_URL || "").replace(/\/+$/, "");
   const response = await fetch(`${baseUrl}/api/support-chat/messages`, {
     method,
     headers: {
@@ -1483,7 +1483,7 @@ async function smokeBotRequest(env, body, method = "POST") {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const detail = stringField(data?.message) || stringField(data?.error) || `HTTP ${response.status}`;
-    throw new Error(`SmokeBot request failed: ${detail}`);
+    throw new Error(`Discord relay request failed: ${detail}`);
   }
   return data;
 }

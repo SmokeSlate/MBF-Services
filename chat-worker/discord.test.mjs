@@ -11,7 +11,7 @@ function setup(t) {
   for (const file of readdirSync(migrations).sort()) db.exec(readFileSync(new URL(file, migrations), 'utf8'))
   t.after(() => db.close())
   const env = {
-    SMOKEBOT_API_URL: 'https://bot.invalid',
+    DISCORD_RELAY_URL: 'https://bot.invalid',
     DISCORD_BRIDGE_KEY: 'test-bridge',
     ADMIN_KEY: 'test-admin',
     DB: { prepare(sql) {

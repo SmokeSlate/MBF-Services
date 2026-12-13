@@ -25,11 +25,11 @@ When a player types in an existing chat, MBF Tools shows Discord’s native typi
 
 The bot opens an authenticated WebSocket to `wss://chat.mbf.tools/api/discord/activity`. Only conversation IDs and event types travel over the socket. The gateway accepts typing events from a visitor only while the Worker has authorized a live stream with the same chat ID and token. When a reply is saved, the browser fetches the latest messages immediately. If the socket drops, the ordinary message stream continues and the bot reconnects automatically.
 
-## Hosting and handoff
+## MBF Tools bot
 
-On `discordbot2`, SmokeBot runs the public API at `botapi.sm0ke.org`. It authenticates `POST` and `PUT` requests to `/api/support-chat/messages` and forwards new work to MBF Tools on loopback port 8081. The dedicated Discord client only handles support. Both processes use the same SQLite file for snippets, thread IDs and message revisions.
+The MBF Tools bot handles support in Discord. Its relay accepts authenticated requests at `/api/support-chat/messages`. The chat Worker uses `POST` to create a conversation thread and `PUT` to send or revise a message.
 
-Deploy `main.py`, `storage.py`, `support_bridge.py`, `support_chat.py`, `support_commands.py` and `support_bot.py` from the [bot repository](https://github.com/SmokeSlate/discordBots/tree/main/SmokeBot) in the same working directory. Start the updated SmokeBot before enabling `mbf-support.service`. The unit loads the dedicated Discord token from the root-only file `/etc/mbf-support/token` via systemd credentials. Neither the Worker nor the chat container needs a Discord token.
+Keep the Discord token on the bot host. The `mbf-support.service` unit loads it through systemd credentials. The Worker and chat gateway use separate credentials.
 
 Enable the Message Content intent and grant MBF Tools View Channel, Send Messages, Create Public Threads, Send Messages in Threads, Read Message History and Add Reactions in the support channel.
 
@@ -38,10 +38,9 @@ Check the service on the bot host with these commands.
 ```sh
 systemctl is-active mbf-support.service
 curl -sS http://127.0.0.1:8081/healthz
-curl -sS http://127.0.0.1:8080/healthz
 ```
 
-The port 8081 health check reports `ready` for the Discord connection and `activity` for the WebSocket. On first startup, MBF Tools waits for Discord access and the shared key before recording both bot IDs and the handoff time in `support-bot-owner`. SmokeBot then ignores incoming support messages to prevent duplicate replies. Restarting either process preserves that choice. If MBF Tools goes offline, restore the service or its channel permissions. Restart it after deploying updated bot modules.
+The health check reports `ready` for the Discord connection and `activity` for the WebSocket.
 
 ## Edits and deletions
 
@@ -51,7 +50,7 @@ Changes saved through the dashboard and the player gateway trigger authenticated
 
 The visitor gateway on mm-1 reads a message before deleting it and forwards authorized edits and deletions with `PUT`. If the Worker returns `discordSync: true`, it handles the revision directly and the gateway skips its own relay.
 
-SmokeBot edits Discord posts it wrote before the handoff. MBF Tools edits its own posts, including new posts in older threads. The bridge stores post IDs for each web message. It reuses those IDs and adds or removes continuation posts as needed. For older posts without saved IDs, the original bot looks for a unique match near the send time. If the match is ambiguous, it posts the revision separately. Revision timestamps prevent delayed updates from undoing an edit or deletion.
+MBF Tools edits its own Discord posts using the post IDs saved for each web message. It adds or removes continuation posts as needed. Revision timestamps prevent delayed updates from undoing an edit or deletion.
 
 Deletion hides the message from the visitor and bot inbox. The admin API retains the text, original text and deletion details. Discord keeps the last text with `[DELETE]` at the start of each post.
 
@@ -59,8 +58,8 @@ For a human-authored Discord post, dashboard changes appear in a separate bot me
 
 ## Worker configuration
 
-Set `SMOKEBOT_API_URL` to the public API origin and store `DISCORD_BRIDGE_KEY` with `npx wrangler secret put DISCORD_BRIDGE_KEY`. Configure the same random secret for both bot processes through `SUPPORT_CHAT_BRIDGE_KEY_FILE` or `SUPPORT_CHAT_BRIDGE_KEY`. Staff sign-in uses a separate key. The [visitor gateway](../chat/README.md) receives only a derived key for revisions.
+Set `DISCORD_RELAY_URL` in [wrangler.toml](../chat-worker/wrangler.toml) to the relay origin. Deploy that setting with the Worker. From `chat-worker/`, store the shared secret with `npx wrangler secret put DISCORD_BRIDGE_KEY`. Configure the same secret on the MBF Tools bot through `SUPPORT_CHAT_BRIDGE_KEY_FILE` or `SUPPORT_CHAT_BRIDGE_KEY`. Staff sign-in uses a separate key. The [visitor gateway](../chat/README.md) receives only a derived key for revisions.
 
-MBF Tools sends replies to `/api/discord/replies`. The Worker deduplicates retries by Discord message ID. Keep the old hosted `chat` and `wiki-support-chat` triggers disabled to avoid duplicate delivery.
+MBF Tools sends replies to `/api/discord/replies`. The Worker deduplicates retries by Discord message ID.
 
 Run `node --test chat-worker/discord.test.mjs` from the MBF-Services repository to check the relay against a temporary SQLite database.
