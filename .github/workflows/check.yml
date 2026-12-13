@@ -19,6 +19,10 @@ jobs:
           cache-dependency-path: |
             logs/package-lock.json
             chat/package-lock.json
+      - name: Install ffprobe for upload validation
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Install locked dependencies
         run: |
           npm ci --prefix logs
