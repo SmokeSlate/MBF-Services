@@ -15,32 +15,21 @@ export default {
   async fetch(request, env) {
     const url = new URL(request.url);
 
-    // Permanent redirect: logs.sm0ke.org → logs.mbf.tools
-    // CORS headers are required here too — a preflight OPTIONS to the old
-    // domain would otherwise get an opaque redirect and the browser would
-    // report a CORS failure before even reaching the real endpoint.
-    if (url.hostname === LEGACY_HOST) {
-      url.hostname = 'logs.mbf.tools';
-      return new Response(null, {
-        status: 301,
-        headers: {
-          Location: url.toString(),
-          'Cache-Control': 'max-age=86400',
-          'Access-Control-Allow-Origin': '*',
-          'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-          'Access-Control-Allow-Headers': 'Content-Type',
-        },
-      });
-    }
-
     const corsHeaders = {
       'Access-Control-Allow-Origin': '*',
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
       'Access-Control-Allow-Headers': 'Content-Type',
     };
-
+    // Preflights must not redirect; 308 preserves upload methods and bodies.
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: corsHeaders });
+    }
+    if (url.hostname === LEGACY_HOST) {
+      const target = PUBLIC_BASE_URL + url.pathname + url.search;
+      return new Response(null, {
+        status: 308,
+        headers: { ...corsHeaders, Location: target, 'Cache-Control': 'max-age=86400' },
+      });
     }
 
     const path = url.pathname.replace(/\/+$/, '') || '/';

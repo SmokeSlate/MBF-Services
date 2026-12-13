@@ -26,3 +26,13 @@ test('invalid diagnostic and follow-up JSON has no storage side effects', async 
     assert.equal((await response.json()).ok, false);
   }
 });
+
+test('legacy redirects preserve POST and preflights terminate locally', async () => {
+  const r = await worker.fetch(new Request('https://logs.sm0ke.org/followup/abc12?x=1', { method: 'POST', body: '{}' }), {});
+  assert.equal(r.status, 308);
+  assert.equal(r.headers.get('location'), 'https://logs.mbf.tools/followup/abc12?x=1');
+  const preflight = await worker.fetch(new Request('https://logs.sm0ke.org/', { method: 'OPTIONS' }), {});
+  assert.match(preflight.headers.get('access-control-allow-methods'), /POST/);
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('location'), null);
+});

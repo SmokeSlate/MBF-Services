@@ -20,6 +20,8 @@ The Worker runs directly from `api/handler.js`; there is no application build st
 The legacy query form remains supported, for example
 `/?action=summary&code=abc12`.
 
+The old host `logs.sm0ke.org` answers CORS preflights directly and returns HTTP 308 for other requests. Clients following the redirect keep the method, body, path and query. New integrations should use the production URL directly.
+
 Production base URL: `https://logs.mbf.tools`
 
 ## Storage
