@@ -71,7 +71,7 @@ sessions. Changing `ADMIN_PASSWORD_HASH` changes the login password.
 ## Verify and deploy
 
 ```powershell
-cd api
+cd logs
 npm ci
 npm run check
 npm run deploy
@@ -110,3 +110,11 @@ credentials to the payload.
 
 `src/Code.js` is the retired Google Apps Script implementation kept only for
 reference. It is not deployed and must not be used for new changes.
+
+## Remote support
+
+The debug Android client and the guest page share a `SupportSession` Durable Object. Keep the `SUPPORT_SESSIONS` binding and the `v1-support-session` SQLite migration together. Compare the migration history with the deployed Worker and [MBF-Tools #25](https://github.com/SmokeSlate/MBF-Tools/pull/25) before deploying.
+
+For a local owner and guest test, run `npx wrangler dev --local --port 8788` in `logs/`. In another terminal in the same directory run `node scripts/support-http.mjs`.
+
+The files in `src/` are the retired Apps Script backend. Only `api/handler.js` runs on Cloudflare.

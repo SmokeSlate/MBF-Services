@@ -1,0 +1,39 @@
+name: Check services
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  services:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: |
+            logs/package-lock.json
+            chat/package-lock.json
+      - name: Install locked dependencies
+        run: |
+          npm ci --prefix logs
+          npm ci --prefix chat
+      - name: Test logs and check the Worker bundle
+        run: npm run check --prefix logs
+      - name: Test staff and player chat
+        run: |
+          node --check staff/main.mjs
+          node --check staff/public/app.js
+          node --check chat/server.mjs
+          node --check chat/public/chat.js
+          node --test staff/test.mjs
+          npm test --prefix chat
+      - name: Test chat migrations and check the Worker bundle
+        run: |
+          node --test chat-worker/discord.test.mjs
+          logs/node_modules/.bin/wrangler deploy --dry-run --config chat-worker/wrangler.toml --outdir .wrangler-check

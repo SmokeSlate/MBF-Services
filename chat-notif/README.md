@@ -63,4 +63,4 @@ Set `SMOKEBOT_API_URL` to the public API origin and store `DISCORD_BRIDGE_KEY` w
 
 MBF Tools sends replies to `/api/discord/replies`. The Worker deduplicates retries by Discord message ID. Keep the old hosted `chat` and `wiki-support-chat` triggers disabled to avoid duplicate delivery.
 
-Run `node --test chat-worker/discord.test.mjs` from the wiki repository to check the relay against a temporary SQLite database.
+Run `node --test chat-worker/discord.test.mjs` from the MBF-Services repository to check the relay against a temporary SQLite database.
