@@ -1,0 +1,10 @@
+*
+!package*.json
+!server.mjs
+!media.mjs
+!resume.js
+!resume.html
+!public/
+!discord.mjs
+!revisions.mjs
+!activity.mjs
