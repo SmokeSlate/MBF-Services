@@ -1697,6 +1697,9 @@ function validStep(step) {
     && /^[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,63}$/.test(step.id);
 }
 
+// Keep a numeric timestamp for clients that check expiresAt. Use the maximum JS date.
+const PLAN_NEVER_EXPIRES = 8640000000000000;
+
 async function createPlan(request, env, url) {
   if (request.method !== 'POST') return new Response(null, { status: 405 });
   if (request.headers.get('origin') !== url.origin || !await isAdminAuthed_(request, env)) {
@@ -1709,17 +1712,16 @@ async function createPlan(request, env, url) {
     return new Response(null, { status: 400 });
   }
   const token = crypto.randomUUID().replaceAll('-', '');
-  const plan = { steps, expiresAt: Date.now() + 1800000 };
-  await env.LOGS.put('plan:' + token, JSON.stringify(plan), { expirationTtl: 1800 });
-  return Response.json({url: PUBLIC_BASE_URL + '/plan/' + token, expiresAt: plan.expiresAt}, {headers: planHeaders});
+  await env.LOGS.put('plan:' + token, JSON.stringify({steps}));
+  return Response.json({url: PUBLIC_BASE_URL + '/plan/' + token, expiresAt: PLAN_NEVER_EXPIRES}, {headers: planHeaders});
 }
 
 async function readPlan(request, env, path) {
   if (request.method !== 'GET') return new Response(null, { status: 405 });
   const token = /^\/plan\/([0-9a-f]{32})$/.exec(path)?.[1];
   const plan = token && await env.LOGS.get('plan:' + token, 'json');
-  if (!plan || plan.expiresAt <= Date.now()) return new Response('Plan missing or expired', { status: 404, headers: planHeaders });
-  if (request.headers.get('accept') === 'application/json') return Response.json(plan, {headers: planHeaders});
+  if (!plan) return new Response('Plan unavailable', { status: 404, headers: planHeaders });
+  if (request.headers.get('accept') === 'application/json') return Response.json({steps: plan.steps, expiresAt: PLAN_NEVER_EXPIRES}, {headers: planHeaders});
   const rows = plan.steps.map(s => '<li>' + escapeHtml_(PLAN_ACTIONS[s.action] + (s.id ? ' • ' + s.id : '')) + '</li>').join('');
   return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>MBF Tools support</title>
   <style>body{font:18px/1.6 system-ui;background:#081525;color:white;margin:8%}a{color:#78d7ff}</style>

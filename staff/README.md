@@ -4,7 +4,7 @@
 
 The service checks the existing chat admin key against the chat Worker's conversations route. Enter a display name and the key at sign-in. The key stays in server memory for that session. The browser receives an HttpOnly session cookie that expires after four hours. Sign out when finished. Restarting the staff service also clears sessions.
 
-The inbox and replies use the chat Worker. Case notes and resolved timestamps live in Deno KV for 30 days. A newer reply reopens the case. Flow links contain a random ID, carry no conversation credentials, and expire after 30 minutes. The player approves actions on their Quest. A screenshot request does not upload a file.
+The inbox and replies use the chat Worker. Case notes and resolved timestamps live in Deno KV for 30 days. A newer reply reopens the case. Flow links contain a random ID, carry no conversation credentials, and never expire. The player approves actions on their Quest. A screenshot request does not upload a file.
 
 In the reply box, press Enter to send or Shift+Enter to start another line. Enter also sends a queued request without a message. Private notes keep their normal multiline behavior.
 

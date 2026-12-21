@@ -45,11 +45,11 @@ test('staff changes wake a live inbox and preserve deleted text without allowing
     assert.equal(thread.messages[1].deletedAt,999)
   }finally{await reader.cancel()}
 })
-test('the Discord key only creates short-lived review links for supported requests',async()=>{
+test('the Discord key only creates persistent review links for supported requests',async()=>{
   const state=new Map()
   let time=100
   const service=createService({discordKey:'bot-test',now:()=>time,store:{
-    get:k=>({value:state.get(String(k))}),set:(k,v)=>state.set(String(k),v)
+    get:k=>({value:state.get(String(k))}),set:(k,v,opts)=>{assert.equal(opts?.expireIn,undefined);state.set(String(k),v)}
   },upstream:()=>assert.fail('No chat admin call')})
   const call=(action,key='bot-test',more={})=>service(new Request('https://staff.mbf.tools/api/discord/plan',
     {method:'POST',headers:{authorization:'Bearer '+key,'X-Support-Action':action,...more}}))
@@ -63,8 +63,11 @@ test('the Discord key only creates short-lived review links for supported reques
     const {code}=await response.json()
     assert.match(code,/^[0-9a-f]{32}$/)
     const read=()=>service(new Request('https://staff.mbf.tools/plan/'+code,{headers:{accept:'application/json'}}))
-    assert.deepEqual(await (await read()).json(),{steps:[{action}],expiresAt:time+1800000})
-    time+=1800001
+    time+=7*86400000
+    const plan=await (await read()).json()
+    assert.deepEqual(plan.steps,[{action}])
+    assert(plan.expiresAt>time)
+    state.clear()
     assert.equal((await read()).status,404)
   }
 })
@@ -104,7 +107,7 @@ test('allows one diagnostic plus separately approved captures and mod changes',(
   assert(validSteps([{action:'diagnostic'},{action:'screenshot'},{action:'mod-disable',id:'CustomModels'}],catalog))
   for(const invalid of [[],[{action:'recent'}],[{action:'songs'}],[{action:'shell'}],[{action:'diagnostic',cmd:'x'}],[{action:'diagnostic'},{action:'diagnostic'}],[{action:'mod-enable',id:'fake'}]])assert(!validSteps(invalid,catalog))
 })
-test('gated inbox, draft, approval link, expiry and sign out',async()=>{
+test('gated inbox, draft, persistent approval link and sign out',async()=>{
   let time=100,auth='',sent,requests=0
   const state=new Map()
   const service=createService({now:()=>time,store:{get:key=>({value:state.get(String(key))}),set:(k,v)=>state.set(String(k),v)},upstream:async(url,init)=>{
@@ -148,8 +151,9 @@ test('gated inbox, draft, approval link, expiry and sign out',async()=>{
   await api('/api/logout',{})
   assert.equal((await api('/api/inbox')).status,401)
   assert.deepEqual((await (await api(path)).json()).steps,steps)
-  time+=1800001
-  assert.equal((await api(path)).status,404)
+  assert.doesNotMatch(sent.text,/expire/i)
+  time+=7*86400000
+  assert.deepEqual((await (await api(path)).json()).steps,steps)
 })
 
 test('remediation can name local mods but cannot install them or target core packages',()=>{

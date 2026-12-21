@@ -15,7 +15,7 @@ Use these commands inside an existing player thread under `#support-logs`. The b
 | `/recording` | Ask for a 15-second recording. The player can also attach a video manually. |
 | `/app-version` | Check the last reported MBF Tools version against the latest stable APK release. No message goes to the player. |
 
-Requests expire in 30 minutes. The link opens a review screen. The player decides whether to capture or send anything.
+Request links never expire. The link opens a review screen. The player decides whether to capture or send anything.
 
 The version check reads the 100 most recent thread posts for an in-app version or a player-shared diagnostic. A shared diagnostic describes the app at upload time. The bot also checks new log links and reports the version in Discord. An older Studio client can identify itself without a version number. In that case the bot reports the version as unknown until a diagnostic is available.
 

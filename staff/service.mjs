@@ -7,7 +7,8 @@ export const actions = {
 }
 const site = 'https://staff.mbf.tools'
 const chat = 'https://bsm-api.sm0ke.org/api/'
-const lifetime = 30 * 60 * 1000
+// Keep a numeric timestamp for clients that check expiresAt. Use the maximum JS date.
+const neverExpires = 8640000000000000
 const token = () => crypto.randomUUID().replaceAll('-', '')
 const json = (value, status = 200, headers = {}) => Response.json(value, {status, headers})
 const error = (message, status = 400) => json({error:message}, status)
@@ -119,8 +120,7 @@ export function createService({store, upstream=fetch, now=Date.now, discordKey='
   }
   async function createPlan(steps) {
     const code=token()
-    const item={steps,expiresAt:now()+lifetime}
-    await store.set(['plan',code],item,{expireIn:lifetime})
+    await store.set(['plan',code],{steps})
     return code
   }
   const remote = async (key, path, body, method=body?'POST':'GET') => {
@@ -144,8 +144,8 @@ export function createService({store, upstream=fetch, now=Date.now, discordKey='
     const plan = /^\/plan\/([a-f0-9]{32})$/.exec(path)
     if (method==='GET' && plan) {
       const item = (await store.get(['plan',plan[1]])).value
-      if (!item || item.expiresAt<=now()) return error('This request expired. Ask support for another one.',404)
-      if (request.headers.get('accept')?.includes('application/json')) return json(item)
+      if (!item) return error('This request is unavailable. Ask support for another one.',404)
+      if (request.headers.get('accept')?.includes('application/json')) return json({steps:item.steps,expiresAt:neverExpires})
       return new Response('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/style.css"><title>Review support request</title><main class="login"><img src="/brand.png" alt="MBF Tools"><h1>Review on your Quest</h1><ol>'+
         item.steps.map(s=>'<li>'+actions[s.action]+(s.id?' · '+s.id:'')+'</li>').join('')+
         '</ol><p>Choose which steps to approve in MBF Tools. No information has been shared.</p><a class="primary" href="mbftools://staff-plan/'+plan[1]+'">Review in MBF Tools</a></main>',
@@ -263,7 +263,7 @@ export function createService({store, upstream=fetch, now=Date.now, discordKey='
       if (body.steps) {
         const code=await createPlan(body.steps)
         const summary=body.steps.map(s=>actions[s.action]+(s.id?' · '+s.id:'')).join(', ')
-        text=[text,summary,'[Review in MBF Tools]('+site+'/plan/'+code+') · Expires in 30 minutes. You can skip any step.'].filter(Boolean).join('\n\n')
+        text=[text,summary,'[Review in MBF Tools]('+site+'/plan/'+code+') You can skip any step.'].filter(Boolean).join('\n\n')
       }
       const result=await remote(user.key,'messages',{conversationId:id,role:'support',senderName:user.name,senderId:'staff-'+user.name.replace(/\W/g,'_'),text})
       changed(id)
