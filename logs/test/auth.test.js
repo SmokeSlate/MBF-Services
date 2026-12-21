@@ -67,12 +67,12 @@ test('admin login fails closed when secrets are missing', async () => {
   assert.equal(response.status, 503);
 });
 
-test('staff plans require a same-origin admin, expire and cannot contain shell commands', async () => {
+test('staff plans require a same-origin admin, never expire and cannot contain shell commands', async () => {
   const env = testEnvironment('password');
   const login = await worker.fetch(loginRequest('password'), env);
   const cookie = login.headers.get('set-cookie').split(';')[0];
   const data = new Map();
-  env.LOGS.put = async (key, value, opts) => { assert.equal(opts.expirationTtl, 1800); data.set(key, JSON.parse(value)); };
+  env.LOGS.put = async (key, value, opts) => { assert.equal(opts, undefined); data.set(key, JSON.parse(value)); };
   env.LOGS.get = async key => data.get(key);
   const create = (steps, session = cookie, origin = 'https://logs.mbf.tools') => worker.fetch(new Request(
     'https://logs.mbf.tools/admin/plan', {method:'POST', headers:{cookie:session, origin,'content-type':'application/json'},body:JSON.stringify({steps})}),env);
@@ -83,10 +83,13 @@ test('staff plans require a same-origin admin, expire and cannot contain shell c
     [{action:'mod-add',id:'bad/id'}], [{action:'mod-remove'}], [{action:'__proto__'}]]) {
     assert.equal((await create(invalid)).status, 400);
   }
-  const {url} = await (await create(steps)).json();
+  const {url, expiresAt} = await (await create(steps)).json();
+  assert(expiresAt > Date.now() + 7 * 86400000);
   const read = () => worker.fetch(new Request(url, {headers:{accept:'application/json'}}),env);
   assert.deepEqual((await (await read()).json()).steps,steps);
   assert.match(await (await worker.fetch(new Request(url),env)).text(),/mbftools:\/\/plan\//);
   data.values().next().value.expiresAt = 0;
+  assert.deepEqual(await (await read()).json(), {steps, expiresAt});
+  data.clear();
   assert.equal((await read()).status,404);
 });
