@@ -84,6 +84,12 @@ sessions. Changing `ADMIN_PASSWORD_HASH` changes the login password.
 
 ## Verify and deploy
 
+Manage `logs.mbf.tools` and `logs.sm0ke.org` under **Settings > Domains & Routes**
+for the `mbf-tools-logs-api` Worker in Cloudflare. Attach both as custom domains
+when provisioning a new Worker. Routine deploys preserve those bindings and
+keep workers.dev disabled. Adding routes to Wrangler would require the deploy
+identity to list routes in both DNS zones.
+
 ```powershell
 cd logs
 npm ci
