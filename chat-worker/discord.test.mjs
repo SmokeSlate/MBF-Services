@@ -183,3 +183,13 @@ test('every Discord chunk has room for the deletion marker and intact emoji', as
   }
   assert.equal(relay[1].chunks.map(s => s.slice(9)).join(''), '**User · Guest**\n' + text)
 })
+
+test('staff service credential works only as a header and keeps the original admin key valid', async t => {
+  const {env} = setup(t)
+  env.STAFF_SERVICE_KEY = 'test-staff'
+  const inbox = (key, query='') => worker.fetch(new Request('https://chat.invalid/api/conversations'+query,
+    {headers:{'X-Admin-Key':key}}),env,{})
+  assert.equal((await inbox('test-staff')).status,200)
+  assert.equal((await inbox('test-admin')).status,200)
+  assert.equal((await inbox('','?adminKey=test-staff')).status,403)
+})

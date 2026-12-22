@@ -7,12 +7,15 @@ let updates,revision,historyVersion=0,queued=false
 const title = step => labels[step.action]+(step.id?' '+step.id:'')
 function warn(text='') { $('status').textContent=text; $('status').hidden=!text }
 function signout() {
+  for(const id of ['nav','members','screens','totals'])$(id).replaceChildren()
+  $('grant').reset()
+  $('team').hidden=$('analytics').hidden=true
   epoch++;clearInterval(timer)
   updates?.close();updates=null;revision=null
   $('revision-text').value=''
   for(const dialog of document.querySelectorAll('dialog'))dialog.close()
   for(const id of ['history','details','cases','steps','who','summary','title'])$(id).replaceChildren()
-  for(const id of ['message','memo','filter','key'])$(id).value=''
+  for(const id of ['message','memo','filter'])$(id).value=''
   cases=[];steps=[];draft=[];selected='';note='';last='';resolved=false
   $('thread').hidden=$('desk').hidden=$('out').hidden=true;$('login').hidden=false
   $('desk').classList.remove('selected');$('empty').hidden=false
@@ -198,7 +201,6 @@ $('flow').onclick=builder;$('mods').onclick=handle(async()=>{builder();if(draft.
 $('modStep').onclick=handle(mods);$('clear').onclick=()=>setSteps([])
 $('add').onclick=()=>{setSteps(draft);$('builder').close();$('message').focus()}
 for(const b of document.querySelectorAll('[data-close]'))b.onclick=()=>b.closest('dialog').close()
-$('login').onsubmit=handle(async()=>{const key=$('key').value;$('key').value='';await api('login',{key,name:$('name').value});await load()})
 $('out').onclick=handle(async()=>{await api('logout',{});signout()})
 $('filter').oninput=renderCases;$('open').onclick=()=>{resolved=false;renderCases()};$('resolved').onclick=()=>{resolved=true;renderCases()}
 $('back').onclick=()=>$('desk').classList.remove('selected')
@@ -231,4 +233,70 @@ $('reply').onsubmit=handle(async()=>{
     refresh().catch(e=>warn(e.message))
   }finally{pending.remove();b.disabled=false;sending=false}
 })
-load().catch(e=>{if($('login').hidden){signout();warn(e.message)}})
+async function analytics(){
+  const stamp=epoch, days=$('days').value
+  $('totals').replaceChildren()
+  $('screens').textContent='Loading…'
+  let data
+  try{data=await api('analytics?days='+days)}
+  catch(e){$('screens').textContent=e.message;return}
+  if(stamp!==epoch||days!==$('days').value)return
+  for(const key of ['views','visits','visitors']){
+    const card=element('div','','panel')
+    card.append(element('small',key.toUpperCase()),element('h2',data[key].toLocaleString()))
+    $('totals').append(card)
+  }
+  $('screens').textContent=data.screens.length?'':'No screen views in this period.'
+  const max=Math.max(1,...data.screens.map(item=>item.views))
+  for(const {name,views} of data.screens){
+    const row=element('div','','row')
+    const bar=element('progress','','spacer')
+    bar.max=max;bar.value=views
+    row.append(element('span',name),bar,element('b',views.toLocaleString()))
+    $('screens').append(row)
+  }
+}
+async function members(){
+  const stamp=epoch, list=await api('members')
+  if(stamp!==epoch)return
+  $('members').textContent=list.length?'':'Only the owner has access.'
+  for(const {id,support,analytics} of list){
+    const row=element('div','','row panel')
+    row.append(element('b',id),element('span',[support&&'Support',analytics&&'Analytics'].filter(Boolean).join(' · '),'spacer'),
+      button('Edit',()=>{$('member').value=id;$('support').checked=support;$('reports').checked=analytics}),
+      button('Remove',async()=>{
+        if(!confirm('Remove access for '+id+'?'))return
+        await api('members',{id,support:false,analytics:false})
+        $('grant').reset()
+        await members()
+      }))
+    $('members').append(row)
+  }
+}
+$('grant').onsubmit=handle(async()=>{
+  const support=$('support').checked, analytics=$('reports').checked
+  if(!support&&!analytics)return warn('Choose at least one permission.')
+  await api('members',{id:$('member').value,support,analytics})
+  $('grant').reset()
+  await members()
+})
+$('days').onchange=handle(analytics)
+async function start(){
+  const me=await api('me')
+  $('who').textContent=me.name
+  $('out').hidden=false
+  const pages=[['Inbox',me.support,load],['Analytics',me.analytics,analytics],['Team',me.owner,members]].filter(p=>p[1])
+  const page=pages.find(p=>p[0]===new URLSearchParams(location.search).get('page'))||pages[0]
+  for(const item of pages){
+    const link=element('a',item[0],item===page?'active':'')
+    link.href='/?page='+item[0]
+    $('nav').append(link)
+  }
+  if(page[0]!=='Inbox')$(page[0].toLowerCase()).hidden=false
+  await page[2]()
+}
+start().catch(e=>{
+  const reason=new URLSearchParams(location.search).get('error')
+  if($('login').hidden)warn(e.message)
+  else warn(({denied:'This Discord account has no staff access.',login:'Discord sign-in failed. Try again.',config:'Discord sign-in needs configuration.'})[reason])
+})

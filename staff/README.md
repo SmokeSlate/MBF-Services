@@ -2,7 +2,37 @@
 
 [staff.mbf.tools](https://staff.mbf.tools) runs in its own Docker Compose stack at `/opt/stacks/mbf-staff` on mm-1. A separate Cloudflare tunnel routes only this hostname. The existing player site, logs Worker, chat Worker and Discord relay keep their own deployments.
 
-The service checks the existing chat admin key against the chat Worker's conversations route. Enter a display name and the key at sign-in. The key stays in server memory for that session. The browser receives an HttpOnly session cookie that expires after four hours. Sign out when finished. Restarting the staff service also clears sessions.
+## Set up staff access
+
+Register `https://staff.mbf.tools/auth/callback` as the exact redirect URL in the [Discord developer portal](https://discord.com/developers/applications). The server uses the [authorization code flow](https://docs.discord.com/developers/topics/oauth2) with the identify scope. Copy your Discord user ID with Developer Mode enabled.
+
+Create `staff.json` beside the deployed Compose file before recreating the container. Give UID 1000 read access and set mode 0400. Keep the file outside Git. All values are strings.
+
+```json
+{
+  "owner": "YOUR_DISCORD_USER_ID",
+  "clientId": "1581482436305362967",
+  "clientSecret": "DISCORD_OAUTH_CLIENT_SECRET",
+  "chatKey": "STAFF_SERVICE_KEY",
+  "website": "UMAMI_WEBSITE_UUID",
+  "username": "UMAMI_REPORTING_USER",
+  "password": "UMAMI_REPORTING_PASSWORD"
+}
+```
+
+Provision a separate random 32-byte hex `STAFF_SERVICE_KEY` secret on the chat Worker, then set `chatKey` to the same value. The service key works only in the X-Admin-Key header on conversations and messages.
+
+The owner can open Team, paste a Discord user ID, and grant Support, Analytics or both. Support includes the entire inbox, moderation and support flows. Analytics grants read access to app usage. Only the configured owner can change access. Team changes persist in Deno KV and sign the affected account out. Sessions expire after four hours or on restart. The chat key stays on the server. Players see the staff member's Discord username on replies.
+
+## Quest analytics
+
+Use a dedicated read-only reporting account on [Umami](https://umami.smke.gg) with access to the app.mbf.tools website. Set `website` to its UUID. Compose connects the staff container to the existing umami_default network. Deno can reach umami-app-1 on port 3000. Only the staff server needs the reporting credentials. It exchanges them for an in-memory token through the [Umami login API](https://docs.umami.is/docs/api/authentication).
+
+The MBF-Tools Android project defaults to the production website ID. Override it with `-PumamiWebsiteId=YOUR_WEBSITE_UUID` for a different installation.
+
+Players opt in under Advanced > Usage analytics. Builds without a website ID hide the switch and send nothing. The app sends fixed launch and screen paths to [our Umami instance](https://umami.smke.gg). Umami receives the network address and a common app user agent. Players sharing an IP may count as one visitor. To verify a configured build, opt in, open Game, then check Analytics for `/game`. Turn it off and check that subsequent screen changes stop sending requests.
+
+## Support
 
 The inbox and replies use the chat Worker. Case notes and resolved timestamps live in Deno KV for 30 days. A newer reply reopens the case. Flow links contain a random ID, carry no conversation credentials, and never expire. The player approves actions on their Quest. A screenshot request does not upload a file.
 

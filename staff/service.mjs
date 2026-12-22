@@ -65,8 +65,32 @@ export function validSteps(steps, catalog) {
   return true
 }
 
-export function createService({store, upstream=fetch, now=Date.now, discordKey=''}) {
+export function createService({store, upstream=fetch, now=Date.now, discordKey='', config={}}) {
   let options=[],expires=0,pending
+  const {owner,clientId,clientSecret,chatKey,website,username,password}=config
+  const validDiscord=id=>typeof id==='string' && /^[1-9][0-9]{16,19}$/.test(id)
+  const access=async id=>id===owner?{support:true,analytics:true}:(await store.get(['member',id])).value
+  const states=new Map()
+  const callback=site+'/auth/callback'
+  const redirect=(location,headers={})=>new Response(null,{status:303,headers:{location,...headers}})
+  async function external(url,options){
+    const response=await upstream(url,{redirect:'error',signal:AbortSignal.timeout(10000),...options})
+    if(!response.ok) throw Error('Provider unavailable')
+    return response.json()
+  }
+  const umami='http://umami-app-1:3000/api'
+  let reportingSession
+  async function reportingToken(){
+    if(!reportingSession){
+      reportingSession=external(umami+'/auth/login',{
+        method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({username,password})
+      }).then(result=>{
+        if(!result.token) throw Error('Umami login failed')
+        return result.token
+      }).catch(error=>{reportingSession=undefined;throw error})
+    }
+    return reportingSession
+  }
   async function catalog(){
     if(now()<expires)return options
     if(!pending)pending=(async()=>{
@@ -129,13 +153,13 @@ export function createService({store, upstream=fetch, now=Date.now, discordKey='
       headers:{'X-Admin-Key':key,'Content-Type':'application/json'},
       body:body ? JSON.stringify(body) : undefined
     })
-    if (r.status===401 || r.status===403) throw error('Sign in with a valid chat admin key.',401)
+    if (r.status===401 || r.status===403) throw error('Chat credentials need updating on the server.',503)
     if (r.status===409) throw error('This message changed. Refresh the conversation and try again.',409)
     if (!r.ok) throw error('Chat returned HTTP '+r.status+'. Check the conversation before retrying.',502)
     return r.json()
   }
   const cleanup = () => {
-    for (const map of [sessions, attempts]) for (const [id, entry] of map) if (entry.until <= now()) map.delete(id)
+    for (const map of [sessions, attempts, states]) for (const [id, entry] of map) if (entry.until <= now()) map.delete(id)
   }
   async function handle(request, ip) {
     const {pathname:path,searchParams:q} = new URL(request.url)
@@ -178,18 +202,34 @@ export function createService({store, upstream=fetch, now=Date.now, discordKey='
       if (!body || typeof body!=='object') return error('Invalid request.')
     }
     const sid = request.headers.get('cookie')?.match(/(?:^|; *)__Host-staff=([a-f0-9]{32})(?:;|$)/)?.[1]
-    if (method==='POST' && path==='/api/login') {
+    if(method==='GET' && path==='/auth/discord'){
+      if(!validDiscord(owner)||!clientId||!clientSecret) return redirect('/?error=config')
       const limit=attempts.get(ip) || {count:0,until:now()+300000}
       attempts.set(ip,limit)
-      if (++limit.count>8) return error('Too many attempts. Try again in five minutes.',429)
-      const {key,name}=body
-      if (typeof key!=='string'|| !/^[!-~]{1,512}$/.test(key) || typeof name!=='string'|| !/^[\p{L}\p{N} ._-]{1,36}$/u.test(name.trim())) return error('Enter your display name and chat admin key.')
-      await remote(key,'conversations')
-      attempts.delete(ip)
-      sessions.delete(sid)
-      const id=token()
-      sessions.set(id,{key,name:name.trim(),until:now()+14400000})
-      return json({name:name.trim()},200,cookie(id,14400))
+      if(++limit.count>8) return error('Too many attempts. Try again in five minutes.',429)
+      const state=token()
+      states.set(state,{until:now()+300000})
+      const params=new URLSearchParams({client_id:clientId,scope:'identify',response_type:'code',redirect_uri:callback,state})
+      return redirect('https://discord.com/oauth2/authorize?'+params,{
+        'Set-Cookie':'__Host-oauth='+state+'; Secure; HttpOnly; SameSite=Lax; Path=/; Max-Age=300'
+      })
+    }
+    if(method==='GET' && path==='/auth/callback'){
+      const state=request.headers.get('cookie')?.match(/(?:^|; *)__Host-oauth=([a-f0-9]{32})(?:;|$)/)?.[1]
+      if(!state || state!==q.get('state') || !states.delete(state) || !q.get('code')) return redirect('/?error=login')
+      try{
+        const auth=await external('https://discord.com/api/oauth2/token',{method:'POST',
+          body:new URLSearchParams({client_id:clientId,client_secret:clientSecret,grant_type:'authorization_code',
+            redirect_uri:callback,code:q.get('code')})})
+        if(!auth.access_token) return redirect('/?error=login')
+        const {id,username}=await external('https://discord.com/api/v10/users/@me',{
+          headers:{Authorization:'Bearer '+auth.access_token}})
+        if(!validDiscord(id)||!username||!await access(id)) return redirect('/?error=denied')
+        sessions.delete(sid)
+        const session=token()
+        sessions.set(session,{id,name:username,key:chatKey,until:now()+14400000})
+        return redirect('/',cookie(session,14400))
+      }catch{return redirect('/?error=login')}
     }
     if (method==='POST'&&path==='/api/logout') {
       sessions.delete(sid)
@@ -197,6 +237,46 @@ export function createService({store, upstream=fetch, now=Date.now, discordKey='
     }
     const user=sessions.get(sid)
     if (!user) return error('Please sign in.',401)
+    const rights=await access(user.id)
+    if(!rights) return error('Access removed.',401)
+    if(method==='GET' && path==='/api/me') return json({name:user.name,owner:user.id===owner,...rights})
+    if(path==='/api/members'){
+      if(user.id!==owner) return error('Only the owner can manage access.',403)
+      if(method==='GET'){
+        const members=[]
+        for await(const {key,value} of store.list({prefix:['member']})){
+          if(key[1]!==owner) members.push({id:key[1],...value})
+        }
+        return json(members)
+      }
+      const {id,support,analytics}=body
+      if(!validDiscord(id)||id===owner||typeof support!=='boolean'||typeof analytics!=='boolean')
+        return error('Enter a different Discord user ID and select permissions.')
+      if(support||analytics) await store.set(['member',id],{support,analytics})
+      else await store.delete(['member',id])
+      for(const [key,session] of sessions) if(session.id===id) sessions.delete(key)
+      return json({ok:true})
+    }
+    if(method==='GET' && path==='/api/analytics'){
+      if(!rights.analytics) return error('Analytics access required.',403)
+      if(!website||!username||!password) return error('Umami is not configured.',503)
+      const endAt=now(), days=[1,7,30].includes(+q.get('days'))?+q.get('days'):7
+      const base=umami+'/websites/'+encodeURIComponent(website)
+      const range='?startAt='+(endAt-days*86400000)+'&endAt='+endAt
+      try{
+        const options={headers:{Authorization:'Bearer '+await reportingToken()}}
+        const [stats,paths]=await Promise.all([external(base+'/stats'+range,options),
+          external(base+'/metrics'+range+'&type=path&limit=12',options)])
+        const count=k=>Number(stats[k]?.value??stats[k]??0)
+        return json({views:count('pageviews'),visits:count('visits'),visitors:count('visitors'),
+          screens:paths.map(({x,y})=>({name:x,views:y}))})
+      }catch{
+        reportingSession=undefined
+        return error('Could not load Umami data. Try again or check the reporting account.',502)
+      }
+    }
+    if(!rights.support) return error('Support access required.',403)
+    if(!chatKey) return error('Chat access is not configured.',503)
     if(method==='GET' && path==='/api/catalog'){
       const list=await catalog()
       return list.length?json(list):error('Mod list unavailable. Try again shortly.',503)

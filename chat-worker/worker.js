@@ -1134,9 +1134,11 @@ async function requireDiscordBridge(request, env) {
 
 
 function isAdminRequest(request, env) {
-  if (!env.ADMIN_KEY) return false;
   const headerKey = request.headers.get("X-Admin-Key") || "";
   const url = new URL(request.url);
+  if (env.STAFF_SERVICE_KEY && headerKey === env.STAFF_SERVICE_KEY &&
+      ["/api/conversations", "/api/messages"].includes(url.pathname)) return true;
+  if (!env.ADMIN_KEY) return false;
   const queryKey = url.searchParams.get("adminKey") || "";
   const provided = headerKey || queryKey;
   return provided && provided === env.ADMIN_KEY;

@@ -17,3 +17,16 @@ dialog{width:min(96%,650px);color:inherit;max-height:94dvh}dialog::backdrop{back
 #revision-submit.danger{background:#b2354a;color:white}
 #revision-text[readonly]{opacity:.75}
 #revision-error:empty{display:none}
+.workspace{width:min(920px,94%);margin:5vh auto;display:grid;gap:20px}
+.workspace .row{flex-wrap:wrap}
+.workspace input[type=checkbox]{width:auto;accent-color:var(--blue)}
+#totals{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+#screens .row,#members .row{margin-top:14px}
+#screens span{width:105px;overflow-wrap:anywhere}
+progress{accent-color:var(--blue)}
+nav a{text-decoration:none;padding:7px}
+nav a.active{color:white;background:#253a58;border-radius:8px}
+@media(max-width:950px){header .brand,header #who{display:none}header{flex-wrap:wrap;height:auto;padding:10px;gap:6px}nav.row{gap:2px}#totals .panel{padding:10px}}
+.workspace select,.workspace .panel button{width:auto;margin:0}
+#grant label{display:flex;align-items:center}
+#member{flex:1;min-width:180px}

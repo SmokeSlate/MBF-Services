@@ -15,11 +15,29 @@ test('the selector only offers the two versions supported by Literal Fix',()=>{
   }
   assert.deepEqual(modOptions(feed).map(m=>m.version),['2.10.3','1.6.3'])
 })
+const origin='https://staff.mbf.tools'
+const config={owner:'123456789012345678',clientId:'client',clientSecret:'secret',chatKey:'fake',website:'app',username:'reader',password:'test-password'}
+function staff(options){
+  return createService({...options,config,upstream:async(url,init)=>{
+    if(url==='https://discord.com/api/oauth2/token')return Response.json({access_token:init.body.get('code')})
+    if(url==='https://discord.com/api/v10/users/@me')return Response.json({id:init.headers.Authorization.slice(7),username:'S'})
+    return options.upstream(url,init)
+  }})
+}
+async function loginAs(service,id=config.owner){
+  const start=await service(new Request(origin+'/auth/discord'))
+  const state=new URL(start.headers.get('location')).searchParams.get('state')
+  const cookie=start.headers.get('set-cookie').split(';')[0]
+  const callback=()=>service(new Request(origin+'/auth/callback?state='+state+'&code='+id,{headers:{cookie}}))
+  const result=await callback()
+  assert.equal((await callback()).headers.get('location'),'/?error=login')
+  return result
+}
 const catalog=new Set(['CustomModels'])
 test('staff changes wake a live inbox and preserve deleted text without allowing player impersonation',async()=>{
   const rows=[{role:'support',id:'reply1',createdAt:20,text:'old'},{role:'user',id:'user1',createdAt:21,text:'hello'}]
   const calls=[]
-  const service=createService({store:{get:()=>({})},upstream:async(url,init)=>{
+  const service=staff({store:{get:()=>({})},upstream:async(url,init)=>{
     if(init.method!=='GET')calls.push([init.method,JSON.parse(init.body)])
     return Response.json({messages:rows,conversations:[],discordSync:true})
   }})
@@ -28,7 +46,7 @@ test('staff changes wake a live inbox and preserve deleted text without allowing
   const api=(path,body)=>service(new Request(origin+'/api/'+path,{method:body?'POST':'GET',
     headers:{origin,cookie,'content-type':'application/json'},body:body&&JSON.stringify(body)}))
   assert.equal((await api('events')).status,401)
-  cookie=(await api('login',{key:'key',name:'Test'})).headers.get('set-cookie').split(';')[0]
+  cookie=(await loginAs(service)).headers.get('set-cookie').split(';')[0]
   const reader=(await api('events')).body.getReader()
   await reader.read()
   try{
@@ -110,7 +128,7 @@ test('allows one diagnostic plus separately approved captures and mod changes',(
 test('gated inbox, draft, persistent approval link and sign out',async()=>{
   let time=100,auth='',sent,requests=0
   const state=new Map()
-  const service=createService({now:()=>time,store:{get:key=>({value:state.get(String(key))}),set:(k,v)=>state.set(String(k),v)},upstream:async(url,init)=>{
+  const service=staff({now:()=>time,store:{get:key=>({value:state.get(String(key))}),set:(k,v)=>state.set(String(k),v)},upstream:async(url,init)=>{
     if(url==='https://mods.bsquest.xyz/1.40.8_7379.json'){
       assert.equal(init.headers,undefined)
       if(++requests>1)return new Response('',{status:503})
@@ -127,8 +145,8 @@ test('gated inbox, draft, persistent approval link and sign out',async()=>{
   const api=(path,body,from=origin)=>service(new Request(origin+path,{method:body?'POST':'GET',headers:{cookie:auth,accept:'application/json',origin:from,'content-type':'application/json'},body:body&&JSON.stringify(body)}))
   assert.equal((await api('/api/inbox')).status,401)
   assert.equal((await api('/api/login',{name:'S',key:'invalid'})).status,401)
-  const login=await api('/api/login',{name:'S',key:'fake'})
-  assert.equal(login.status,200);auth=login.headers.get('set-cookie').split(';')[0]
+  const login=await loginAs(service)
+  assert.equal(login.status,303);auth=login.headers.get('set-cookie').split(';')[0]
   assert.equal((await api('/api/reply',{id:'abc',message:'hello'},'https://other.invalid')).status,403)
   assert.equal((await api('/api/reply',{id:'abc',message:'',steps:[{action:'recent'}]})).status,400)
   assert.equal((await api('/api/reply',{id:'missing',message:'x'})).status,404)
@@ -164,4 +182,57 @@ test('remediation can name local mods but cannot install them or target core pac
   for(const id of ['songcore','custom-types','MBF_Tools_RecMod_1.40.8_7379','bad/id','']) {
     assert(!validSteps([{action:'mod-disable',id}],catalog))
   }
+})
+
+test('owner controls support and analytics independently and revokes active sessions',async()=>{
+  const entries=new Map(),id='223456789012345678'
+  const service=staff({store:{
+    get:key=>({value:entries.get(key[1])}),
+    set:(key,value)=>entries.set(key[1],value),
+    delete:key=>entries.delete(key[1]),
+    async *list(){for(const [key,value] of entries)yield {key:['member',key],value}}
+  },upstream:async(url,opts)=>{
+    if(url.includes('conversations'))return Response.json({conversations:[]})
+    if(url==='http://umami-app-1:3000/api/auth/login'){
+      assert.deepEqual(JSON.parse(opts.body),{username:'reader',password:'test-password'})
+      return Response.json({token:'private'})
+    }
+    assert.equal(opts.headers.Authorization,'Bearer private')
+    return Response.json(url.includes('/metrics')?[{x:'/home',y:3}]:{pageviews:3,visits:2,visitors:1})
+  }})
+  const api=(cookie,path,body)=>service(new Request(origin+'/api/'+path,{method:body?'POST':'GET',
+    headers:{cookie,origin,'content-type':'application/json'},body:body&&JSON.stringify(body)}))
+  const login=async id=>(await loginAs(service,id)).headers.get('set-cookie').split(';')[0]
+  assert.equal((await loginAs(service,id)).headers.get('location'),'/?error=denied')
+  const owner=await login(config.owner)
+  const grant=(support,analytics)=>api(owner,'members',{id,support,analytics})
+  assert.equal((await grant(false,true)).status,200)
+  assert.equal((await (await api(owner,'members')).json())[0].id,id)
+  const analyst=await login(id)
+  for(const route of ['members','events','inbox','thread?id=abc','catalog'])assert.equal((await api(analyst,route)).status,403)
+  assert.equal((await api(analyst,'members',{id,support:true,analytics:true})).status,403)
+  assert.deepEqual(await (await api(analyst,'analytics')).json(),{views:3,visits:2,visitors:1,screens:[{name:'/home',views:3}]})
+  await grant(true,false)
+  assert.equal((await api(analyst,'analytics')).status,401)
+  const support=await login(id)
+  assert.equal((await api(support,'analytics')).status,403)
+  assert.equal((await api(support,'inbox')).status,200)
+  await grant(false,false)
+  assert.equal((await api(support,'me')).status,401)
+  assert.equal((await loginAs(service,id)).headers.get('location'),'/?error=denied')
+})
+
+test('Discord requires a matching, unexpired state cookie before exchanging the code',async()=>{
+  let time=0
+  const service=staff({now:()=>time})
+  const start=await service(new Request(origin+'/auth/discord'))
+  const url=new URL(start.headers.get('location'))
+  assert.equal(url.origin,'https://discord.com')
+  assert.equal(url.searchParams.get('scope'),'identify')
+  assert.equal(url.searchParams.get('redirect_uri'),origin+'/auth/callback')
+  const callback=origin+'/auth/callback?code='+config.owner+'&state='+url.searchParams.get('state')
+  const cookie=start.headers.get('set-cookie').split(';')[0]
+  assert.equal((await service(new Request(callback))).headers.get('location'),'/?error=login')
+  time=300001
+  assert.equal((await service(new Request(callback,{headers:{cookie}}))).headers.get('location'),'/?error=login')
 })

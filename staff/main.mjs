@@ -5,7 +5,8 @@ const files=new Map()
 for (const path of Object.keys(types)) files.set(path,await Deno.readFile('public'+(path==='/'?'/index.html':path)))
 const discordKey=(await Deno.readTextFile('/run/secrets/discord-plan')).trim()
 if (!/^[a-f0-9]{64}$/.test(discordKey)) throw new Error('Invalid Discord plan credential')
-const service=createService({store,discordKey})
+const config=JSON.parse(await Deno.readTextFile('/run/secrets/staff.json'))
+const service=createService({store,discordKey,config})
 Deno.serve({port:8080}, async request=>{
   const {pathname:path}=new URL(request.url)
   const response=request.method==='GET'&&files.has(path)?
