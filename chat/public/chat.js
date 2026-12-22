@@ -23,6 +23,17 @@ function save(name, value) {
 
 let id = read(key.id)
 let token = read(key.token)
+// Count first visits to the public support page, never resumed conversations or shared links.
+if (location.hostname === 'chat.mbf.tools' && location.pathname === '/' &&
+    !embedded && !token && !location.search && !location.hash &&
+    navigator.doNotTrack !== '1' && !navigator.globalPrivacyControl && !read('umami.disabled')) {
+  const website = '2085e7c0-1d5e-436f-8880-2f74fb55ff74', hostname = 'chat.mbf.tools'
+  void fetch('https://umami.smke.gg/api/send', {
+    method: 'POST', credentials: 'omit', referrerPolicy: 'no-referrer', keepalive: true,
+    headers: { 'Content-Type': 'application/json', 'x-umami-website-id': website, 'x-umami-hostname': hostname },
+    body: JSON.stringify({ type: 'event', payload: { website, hostname, url: '/', title: 'Beat Saber support' } })
+  }).catch(() => {})
+}
 let ready = false
 let busy = false
 let editing = null

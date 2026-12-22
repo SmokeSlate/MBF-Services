@@ -18,7 +18,7 @@ app.use((req, res, next) => {
     'X-Content-Type-Options': 'nosniff',
     'Referrer-Policy': 'no-referrer',
     'Cache-Control': 'no-store',
-    'Content-Security-Policy': "default-src 'self'; base-uri 'none'; object-src 'none'; frame-ancestors 'self' https://mbf.tools https://www.mbf.tools https://wiki.mbf.tools; img-src 'self' blob: https://*.allthepics.net https://allthepics.net https://cdn.discordapp.com https://media.discordapp.net; media-src 'self' blob: https://cdn.discordapp.com https://media.discordapp.net"
+    'Content-Security-Policy': "default-src 'self'; connect-src 'self' wss://chat.mbf.tools https://umami.smke.gg/api/send; base-uri 'none'; object-src 'none'; frame-ancestors 'self' https://mbf.tools https://www.mbf.tools https://wiki.mbf.tools; img-src 'self' blob: https://*.allthepics.net https://allthepics.net https://cdn.discordapp.com https://media.discordapp.net; media-src 'self' blob: https://cdn.discordapp.com https://media.discordapp.net"
   })
   if (req.hostname === 'wiki.sm0ke.org') {
     if (/^\/support(?:\/(?:index\.html|old_index\.html)?)?$/i.test(req.path)) {
