@@ -30,7 +30,9 @@ Use a dedicated read-only reporting account on [Umami](https://umami.smke.gg) wi
 
 The MBF-Tools Android project defaults to the production website ID. Override it with `-PumamiWebsiteId=YOUR_WEBSITE_UUID` for a different installation.
 
-Players opt in under Advanced > Usage analytics. Builds without a website ID hide the switch and send nothing. The app sends fixed launch and screen paths to [our Umami instance](https://umami.smke.gg). Umami receives the network address and a common app user agent. Players sharing an IP may count as one visitor. To verify a configured build, opt in, open Game, then check Analytics for `/game`. Turn it off and check that subsequent screen changes stop sending requests.
+Deploy the relay before distributing an app build that uses it. Usage reporting defaults to on. Players can turn it off during setup or under Advanced > Connection settings. Builds without a website ID hide the control and send nothing.
+
+The public POST /api/usage endpoint accepts a configured website ID and a fixed screen label in the X-MBF-Website and X-MBF-Screen headers. The edge sees the client IP. The relay builds a fresh internal request with a shared user agent and omits source addresses, cookies and device details. Keep Umami bot filtering disabled for this native client. The dashboard counts launches and screen views separately. Visitor and session estimates would group players under the relay's identity. The website ID is public, so these counts are unverified.
 
 ## Support
 

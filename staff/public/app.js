@@ -241,9 +241,9 @@ async function analytics(){
   try{data=await api('analytics?days='+days)}
   catch(e){$('screens').textContent=e.message;return}
   if(stamp!==epoch||days!==$('days').value)return
-  for(const key of ['views','visits','visitors']){
+  for(const key of ['launches','views']){
     const card=element('div','','panel')
-    card.append(element('small',key.toUpperCase()),element('h2',data[key].toLocaleString()))
+    card.append(element('small',key==='views'?'SCREEN VIEWS':'APP LAUNCHES'),element('h2',data[key].toLocaleString()))
     $('totals').append(card)
   }
   $('screens').textContent=data.screens.length?'':'No screen views in this period.'

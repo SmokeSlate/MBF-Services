@@ -198,7 +198,7 @@ test('owner controls support and analytics independently and revokes active sess
       return Response.json({token:'private'})
     }
     assert.equal(opts.headers.Authorization,'Bearer private')
-    return Response.json(url.includes('/metrics')?[{x:'/home',y:3}]:{pageviews:3,visits:2,visitors:1})
+    return Response.json([{x:'/home',y:3},{x:'/launch',y:2}])
   }})
   const api=(cookie,path,body)=>service(new Request(origin+'/api/'+path,{method:body?'POST':'GET',
     headers:{cookie,origin,'content-type':'application/json'},body:body&&JSON.stringify(body)}))
@@ -211,7 +211,7 @@ test('owner controls support and analytics independently and revokes active sess
   const analyst=await login(id)
   for(const route of ['members','events','inbox','thread?id=abc','catalog'])assert.equal((await api(analyst,route)).status,403)
   assert.equal((await api(analyst,'members',{id,support:true,analytics:true})).status,403)
-  assert.deepEqual(await (await api(analyst,'analytics')).json(),{views:3,visits:2,visitors:1,screens:[{name:'/home',views:3}]})
+  assert.deepEqual(await (await api(analyst,'analytics')).json(),{views:3,launches:2,screens:[{name:'/home',views:3}]})
   await grant(true,false)
   assert.equal((await api(analyst,'analytics')).status,401)
   const support=await login(id)
@@ -235,4 +235,27 @@ test('Discord requires a matching, unexpired state cookie before exchanging the 
   assert.equal((await service(new Request(callback))).headers.get('location'),'/?error=login')
   time=300001
   assert.equal((await service(new Request(callback,{headers:{cookie}}))).headers.get('location'),'/?error=login')
+})
+
+test('anonymous relay forwards only known screens, never client metadata or Umami identifiers',async()=>{
+  const calls=[]
+  const service=staff({upstream:async(url,opts)=>{
+    calls.push([url,opts])
+    return Response.json({cache:'private'})
+  }})
+  const send=(screen,headers={},body)=>service(new Request(origin+'/api/usage',{method:'POST',body,
+    headers:{'X-MBF-Screen':screen,'X-MBF-Website':'app','CF-Connecting-IP':'192.0.2.1','X-Forwarded-For':'192.0.2.1',
+      cookie:'visitor=private','User-Agent':'identifying device',authorization:'private',...headers}}))
+  assert.equal((await send('home?player=private')).status,400)
+  assert.equal((await send('launch',{'X-MBF-Website':'other'})).status,400)
+  assert.equal((await send('game',{origin})).status,400)
+  assert.equal((await send('game',{'Content-Length':'7'},'private')).status,400)
+  const response=await send('home')
+  assert.equal(response.status,204)
+  assert.equal(await response.text(),'')
+  assert.equal(calls.length,1)
+  const [[url,opts]]=calls
+  assert.equal(url,'http://umami-app-1:3000/api/send')
+  assert.deepEqual(opts.headers,{'Content-Type':'application/json','User-Agent':'MBFTools/Android'})
+  assert.deepEqual(JSON.parse(opts.body),{type:'event',payload:{hostname:'app.mbf.tools',website:'app',url:'/home'}})
 })

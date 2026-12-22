@@ -20,7 +20,7 @@ dialog{width:min(96%,650px);color:inherit;max-height:94dvh}dialog::backdrop{back
 .workspace{width:min(920px,94%);margin:5vh auto;display:grid;gap:20px}
 .workspace .row{flex-wrap:wrap}
 .workspace input[type=checkbox]{width:auto;accent-color:var(--blue)}
-#totals{display:grid;grid-template-columns:repeat(3,1fr);gap:12px}
+#totals{display:grid;grid-template-columns:repeat(2,1fr);gap:12px}
 #screens .row,#members .row{margin-top:14px}
 #screens span{width:105px;overflow-wrap:anywhere}
 progress{accent-color:var(--blue)}

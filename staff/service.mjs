@@ -5,6 +5,7 @@ export const actions = {
   launch: 'Open Beat Saber',
   'mod-add': 'Add mod', 'mod-enable': 'Enable mod', 'mod-disable': 'Disable mod', 'mod-remove': 'Remove mod'
 }
+const usageScreens = new Set(['launch','home','guide','setup','game','advanced','support','shell'])
 const site = 'https://staff.mbf.tools'
 const chat = 'https://bsm-api.sm0ke.org/api/'
 // Keep a numeric timestamp for clients that check expiresAt. Use the maximum JS date.
@@ -79,7 +80,7 @@ export function createService({store, upstream=fetch, now=Date.now, discordKey='
     return response.json()
   }
   const umami='http://umami-app-1:3000/api'
-  let reportingSession
+  let reportingSession, collecting=0
   async function reportingToken(){
     if(!reportingSession){
       reportingSession=external(umami+'/auth/login',{
@@ -165,6 +166,25 @@ export function createService({store, upstream=fetch, now=Date.now, discordKey='
     const {pathname:path,searchParams:q} = new URL(request.url)
     const method = request.method
     if (method==='GET' && path==='/health') return json({ok:true})
+    if(method==='POST' && path==='/api/usage'){
+      const screen=request.headers.get('x-mbf-screen')
+      if(!website || request.headers.get('x-mbf-website')!==website || !usageScreens.has(screen) ||
+         request.headers.has('origin') || q.size || Number(request.headers.get('content-length')||0)!==0)
+        return error('Invalid usage event.',400)
+      if(collecting>=16) return error('Busy.',429)
+      collecting++
+      try{
+        // Rebuild the request so Umami only sees the relay's network identity.
+        const response=await upstream(umami+'/send',{
+          method:'POST',redirect:'error',signal:AbortSignal.timeout(4000),
+          headers:{'Content-Type':'application/json','User-Agent':'MBFTools/Android'},
+          body:JSON.stringify({type:'event',payload:{website,hostname:'app.mbf.tools',url:'/'+screen}})
+        })
+        if(!response.ok || (await response.json()).beep) return error('Collection unavailable.',502)
+        return new Response(null,{status:204})
+      }catch{return error('Collection unavailable.',502)}
+      finally{collecting--}
+    }
     const plan = /^\/plan\/([a-f0-9]{32})$/.exec(path)
     if (method==='GET' && plan) {
       const item = (await store.get(['plan',plan[1]])).value
@@ -265,11 +285,11 @@ export function createService({store, upstream=fetch, now=Date.now, discordKey='
       const range='?startAt='+(endAt-days*86400000)+'&endAt='+endAt
       try{
         const options={headers:{Authorization:'Bearer '+await reportingToken()}}
-        const [stats,paths]=await Promise.all([external(base+'/stats'+range,options),
-          external(base+'/metrics'+range+'&type=path&limit=12',options)])
-        const count=k=>Number(stats[k]?.value??stats[k]??0)
-        return json({views:count('pageviews'),visits:count('visits'),visitors:count('visitors'),
-          screens:paths.map(({x,y})=>({name:x,views:y}))})
+        const paths=await external(base+'/metrics'+range+'&type=path&limit=100',options)
+        const screens=paths.filter(({x})=>x!=='/launch' && usageScreens.has(x.slice(1)))
+          .map(({x,y})=>({name:x,views:Number(y)}))
+        return json({launches:Number(paths.find(({x})=>x==='/launch')?.y??0),
+          views:screens.reduce((sum,item)=>sum+item.views,0),screens})
       }catch{
         reportingSession=undefined
         return error('Could not load Umami data. Try again or check the reporting account.',502)
