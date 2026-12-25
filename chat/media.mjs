@@ -27,7 +27,7 @@ async function validate(path, [, demuxer, ...codecs]) {
       '-v', 'error', '-protocol_whitelist', 'file', '-max_alloc', '67108864',
       '-f', demuxer, '-select_streams', 'v:0', '-read_intervals', '%+#10', '-count_packets',
       '-show_entries', 'stream=codec_name,width,height,nb_read_packets', '-of', 'json', path
-    ], { timeout: 10000, maxBuffer: 16384 })
+    ], { windowsHide: true, timeout: 10000, maxBuffer: 16384 })
     const stream = JSON.parse(stdout).streams[0]
     return stream && codecs.includes(stream.codec_name) && stream.nb_read_packets > 0 &&
       stream.width > 0 && stream.height > 0 && stream.width * stream.height <= 50_000_000
