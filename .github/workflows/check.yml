@@ -41,5 +41,5 @@ jobs:
           npm test --prefix chat
       - name: Test chat migrations and check the Worker bundle
         run: |
-          node --test chat-worker/discord.test.mjs
+          node --test chat-worker/*.test.mjs
           logs/node_modules/.bin/wrangler deploy --dry-run --config chat-worker/wrangler.toml --outdir .wrangler-check

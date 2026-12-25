@@ -1,28 +1,15 @@
 import { test } from 'node:test'
-import { timingSafeEqual } from 'node:crypto'
 import assert from 'node:assert/strict'
-import { DatabaseSync } from 'node:sqlite'
-import { readFileSync, readdirSync } from 'node:fs'
-import worker from './worker.js'
+import { createDb, worker } from './fixtures.mjs'
 
 function setup(t) {
-  const db = new DatabaseSync(':memory:')
-  const migrations = new URL('./migrations/', import.meta.url)
-  for (const file of readdirSync(migrations).sort()) db.exec(readFileSync(new URL(file, migrations), 'utf8'))
-  t.after(() => db.close())
+  const DB = createDb()
+  t.after(() => DB.sqlite.close())
   const env = {
+    DB,
     DISCORD_RELAY_URL: 'https://bot.invalid',
     DISCORD_BRIDGE_KEY: 'test-bridge',
     ADMIN_KEY: 'test-admin',
-    DB: { prepare(sql) {
-      const stmt = db.prepare(sql)
-      const bind = (...args) => ({
-        first: () => stmt.get(...args),
-        run: () => stmt.run(...args),
-        all: () => ({ results: stmt.all(...args) }),
-      })
-      return { bind, ...bind() }
-    } },
   }
   const relay = []
   t.mock.method(globalThis, 'fetch', async (url, options) => {
@@ -47,11 +34,6 @@ function setup(t) {
 }
 
 test('Discord replies survive staff key rotation, preserve nicknames and never echo back', async t => {
-  // Cloudflare exposes this operation on SubtleCrypto, Node exposes it in node:crypto.
-  if (!crypto.subtle.timingSafeEqual) {
-    crypto.subtle.timingSafeEqual = timingSafeEqual
-    t.after(() => { delete crypto.subtle.timingSafeEqual })
-  }
   const { request, relay, env } = setup(t)
   await request('POST', { text: 'hello' })
   env.ADMIN_KEY = 'changed'
@@ -105,10 +87,6 @@ test('edits and soft deletion use one web ID, retain admin history and hide the 
 })
 
 test('staff can revise replies and Discord can only revise the matching human post', async t => {
-  if (!crypto.subtle.timingSafeEqual) {
-    crypto.subtle.timingSafeEqual = timingSafeEqual
-    t.after(() => { delete crypto.subtle.timingSafeEqual })
-  }
   const { request, relay, env } = setup(t)
   const admin = {'X-Admin-Key':env.ADMIN_KEY}
   const {message:visitor} = await request('POST',{text:'help'})
@@ -151,19 +129,10 @@ test('staff can revise replies and Discord can only revise the matching human po
 test('a simultaneous reply cannot overwrite a saved edit and visitors never get its original text', async t => {
   const {request,env}=setup(t)
   const {message}=await request('POST',{text:'first'})
-  const originalPrepare=env.DB.prepare
-  let intercept=true
-  env.DB.prepare=sql=>{
-    const delegate=originalPrepare(sql)
-    if (!intercept || !sql.includes('INSERT INTO conversations')) return delegate
-    intercept=false
-    return {bind(...args){
-      const bound=delegate.bind(...args)
-      return {async run(){
-        await request('PATCH',{messageId:message.id,text:'fixed'})
-        return bound.run()
-      }}
-    }}
+  env.DB.beforeWrite = async sql => {
+    if (!sql.includes('UPDATE conversations SET messages_json')) return
+    env.DB.beforeWrite = null
+    await request('PATCH', { messageId: message.id, text: 'fixed' })
   }
   assert.equal((await request('POST',{text:'second'})).status,200)
   const {messages}=await request('GET')
