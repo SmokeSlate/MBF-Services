@@ -4,7 +4,31 @@ const hints = {diagnostic:'One log with installed mods, songs, recently played s
 const element = (tag,text,cls='') => { const node=document.createElement(tag);node.textContent=text;node.className=cls;return node }
 let cases=[],selected='',resolved=false,steps=[],draft=[],note='',last='',timer,loading=false,sending=false,epoch=0
 let updates,revision,historyVersion=0,queued=false
-const title = step => labels[step.action]+(step.id?' '+step.id:'')
+const title = step => labels[step.action]+(step.id?' '+step.id:'')+(step.key?' · '+step.key+' = '+step.value:'')
+for(const option of $('fileAction').options||[])labels[option.value]=option.text
+$('fileAction').onchange=()=>{
+  const action=$('fileAction').value
+  $('fileTarget').hidden=action.endsWith('-list')
+  $('setting').hidden=action!=='config-edit'
+  $('targetHint').textContent=action.endsWith('-add')?'BeatSaver ID':action.startsWith('song-')?'Exact song folder':'Exact filename with extension'
+  for(const id of ['fileId','settingKey','settingValue'])$(id).value=''
+}
+$('fileStep').onclick=()=>{
+  const action=$('fileAction').value,step={action}
+  if(!action.endsWith('-list')){
+    step.id=$('fileId').value.trim()
+    if(!step.id||/[\\/]|\.\./.test(step.id))return warn('Enter a filename or ID without a path.')
+  }
+  if(action==='config-edit'){
+    step.key=$('settingKey').value.trim()
+    const raw=$('settingValue').value.trim()
+    if(!step.key||!/^(true|false|-?\d{1,5})$/.test(raw)||Math.abs(Number(raw))>10000)return warn('Check the setting and value.')
+    step.value=raw==='true'||(raw!=='false'&&Number(raw))
+  }
+  if(draft.length<8&&!draft.some(s=>s.action===action&&s.id===step.id&&s.key===step.key))draft.push(step)
+  $('fileAction').onchange()
+  preview()
+}
 function warn(text='') { $('status').textContent=text; $('status').hidden=!text }
 function signout() {
   for(const id of ['nav','members','screens','totals'])$(id).replaceChildren()
@@ -53,6 +77,20 @@ async function diagnostic(code){
       section.append(element('summary',label+' · '+(group?.available===false||!items?'Unavailable':group.count??items.length)))
       if(group?.reason)section.append(element('p',group.reason))
       if(items?.length){const list=element('ul','');for(const text of items)list.append(element('li',String(text)));section.append(list)}
+      dest.append(section)
+    }
+    if(p.troubleshooting?.schema===1){
+      const section=element('details','')
+      section.append(element('summary','Troubleshooting history'))
+      for(const rows of [p.troubleshooting.findings,p.troubleshooting.events]){
+        if(!Array.isArray(rows))continue
+        for(const row of rows.slice(-100)){
+          if(typeof row?.step!=='string'||typeof row.evidence!=='string')continue
+          section.append(element('p',[Number.isSafeInteger(row.time)?new Date(row.time).toLocaleString():'',
+            row.automatic===true?'Automatic':row.automatic===false?'Manual':'',row.step,row.mod,row.version,row.song,row.mapId,
+            row.confidence,row.evidence,row.action,row.outcome,row.recovery].filter(v=>typeof v==='string'&&v).join(' · ')))
+        }
+      }
       dest.append(section)
     }
     dest.append(link('Open full log','https://logs.mbf.tools/'+code))
@@ -112,10 +150,16 @@ async function refresh(){
   const version=++historyVersion,target=selected,stamp=epoch,data=await api('thread?id='+encodeURIComponent(target))
   if(stamp!==epoch||target!==selected||version!==historyVersion)return
   note=data.note
-  const key=JSON.stringify(data.messages)
+  const key=JSON.stringify([data.messages,data.results])
   if(key===last)return
   const list=$('history'),scroll=!last||list.scrollHeight-list.scrollTop-list.clientHeight<100
   last=key;list.replaceChildren(...data.messages.map(message))
+  for(const row of (data.results||[]).slice().reverse()){
+    const block=element('details','')
+    block.append(element('summary','Quest response · '+row.label+' · '+new Date(row.time).toLocaleString()),
+      element('pre',row.result))
+    list.append(block)
+  }
   if(scroll)list.scrollTop=list.scrollHeight
 }
 async function select(c){
@@ -169,9 +213,10 @@ function preview(){
     row.append(line,element('small',hints[s.action]||'Requires a separate confirmation on the headset.'));$('steps').append(row)
   }
   for(const b of $('actions').children)b.disabled=draft.length>=8||draft.some(s=>s.action===b.dataset.action)
+  $('fileStep').disabled=draft.length>=8
   $('modStep').disabled=draft.length>=8
 }
-function builder(){draft=[...steps];preview();$('builder').showModal()}
+function builder(){draft=[...steps];$('fileAction').onchange();preview();$('builder').showModal()}
 async function mods(){
   $('installedId').value=''
   $('operation').onchange()

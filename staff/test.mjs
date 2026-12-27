@@ -37,7 +37,7 @@ const catalog=new Set(['CustomModels'])
 test('staff changes wake a live inbox and preserve deleted text without allowing player impersonation',async()=>{
   const rows=[{role:'support',id:'reply1',createdAt:20,text:'old'},{role:'user',id:'user1',createdAt:21,text:'hello'}]
   const calls=[]
-  const service=staff({store:{get:()=>({})},upstream:async(url,init)=>{
+  const service=staff({store:{list:()=>[],get:()=>({})},upstream:async(url,init)=>{
     if(init.method!=='GET')calls.push([init.method,JSON.parse(init.body)])
     return Response.json({messages:rows,conversations:[],discordSync:true})
   }})
@@ -128,7 +128,7 @@ test('allows one diagnostic plus separately approved captures and mod changes',(
 test('gated inbox, draft, persistent approval link and sign out',async()=>{
   let time=100,auth='',sent,requests=0
   const state=new Map()
-  const service=staff({now:()=>time,store:{get:key=>({value:state.get(String(key))}),set:(k,v)=>state.set(String(k),v)},upstream:async(url,init)=>{
+  const service=staff({now:()=>time,store:{list:()=>[],get:key=>({value:state.get(String(key))}),set:(k,v)=>state.set(String(k),v)},upstream:async(url,init)=>{
     if(url==='https://mods.bsquest.xyz/1.40.8_7379.json'){
       assert.equal(init.headers,undefined)
       if(++requests>1)return new Response('',{status:503})
@@ -258,4 +258,64 @@ test('anonymous relay forwards only known screens, never client metadata or Umam
   assert.equal(url,'http://umami-app-1:3000/api/send')
   assert.deepEqual(opts.headers,{'Content-Type':'application/json','User-Agent':'MBFTools/Android'})
   assert.deepEqual(JSON.parse(opts.body),{type:'event',payload:{hostname:'app.mbf.tools',website:'app',url:'/home'}})
+})
+
+test('file flows only accept scoped names, IDs and scalar settings',()=>{
+  const edit={action:'config-edit',id:'CustomModels.json',key:'ShowTrail',value:false}
+  assert(validSteps([edit,{...edit,key:'Size',value:4},{action:'song-add',id:'abc123'},
+    {action:'song-info',id:'abc12 (Test)'},{action:'playlist-remove',id:'demo.bplist'}],catalog))
+  for(const change of [{id:'../save.json'},{id:'x;id.json'},{key:'AccessToken'},{key:'api_key'},
+                        {value:'false'},{value:20000},{key:'url'},{value:{}},{shell:'id'}])
+    assert(!validSteps([{...edit,...change}],catalog))
+  for(const step of [{action:'song-remove',id:'..'},{action:'playlist-add',id:'-1'},
+    {action:'config-read',id:'PlayerData.dat'},{action:'playlist-read',id:'demo.zip'},
+    {action:'song-add',id:'https://example.org'},{action:'song-list',id:''}]) assert(!validSteps([step],catalog))
+})
+
+test('staff file results are write-once, private to the case and expire with the request',async()=>{
+  let time=100, message
+  const db=new Map()
+  const store={
+    get:key=>({value:db.get(String(key))}),set:(key,value)=>db.set(String(key),value),
+    list:({prefix})=>Array.from(db).filter(([key])=>key.startsWith(prefix+',')).map(([,value])=>({value})),
+    atomic:()=>({check:({key})=>({set:(destination,value,opts)=>({commit(){
+      assert.deepEqual(destination,key)
+      assert.equal(opts.expireIn,604800000)
+      if(db.has(String(key)))return {ok:false}
+      store.set(key,value)
+      return {ok:true}
+    }})})})
+  }
+  const service=staff({store,now:()=>time,discordKey:'bot-test',upstream:async(url,init)=>{
+    if(init.body)message=JSON.parse(init.body)
+    return Response.json({conversations:[{id:'case-1234'}],messages:[]})
+  }})
+  const cookie=(await loginAs(service)).headers.get('set-cookie').split(';')[0]
+  const post=(path,obj,headers={})=>{
+    const body=JSON.stringify(obj)
+    return service(new Request(origin+path,{method:'POST',body,headers:{
+      'content-type':'application/json','content-length':String(Buffer.byteLength(body)),...headers}}))
+  }
+  const read=async(path,headers={})=>(await service(new Request(origin+path,{headers:{accept:'application/json',...headers}}))).json()
+  const step={action:'config-read',id:'demo.json'}
+  assert.equal((await post('/api/reply',{id:'case-1234',message:'',steps:[step,{action:'video'}]},{cookie,origin})).status,200)
+  const path=message.text.match(/\/plan\/[a-f0-9]{32}/)[0]
+  assert.equal((await read(path)).case,'ase-1234')
+  const body={attempt:crypto.randomUUID(),result:'switch = false'}
+  for(const [suffix,value,headers,status] of [['1',body,{},404],['0',body,{origin},400],
+    ['0',{...body,channel:'other'},{},400],['0',{...body,result:'x'.repeat(12001)},{},400],
+    ['0',body,{},204],['0',body,{},204],['0',{...body,result:'different'},{},409]])
+    assert.equal((await post(path+'/result/'+suffix,value,headers)).status,status)
+  assert(!JSON.stringify(await read(path)).includes(body.result))
+  assert.equal((await read('/api/thread?id=case-1234',{cookie})).results[0].result,body.result)
+  assert.deepEqual((await read('/api/thread?id=other',{cookie})).results,[])
+  const botHeaders={'x-support-action':step.action,authorization:'Bearer bot-test'}
+  assert.equal((await post('/api/discord/plan',step,{})).status,401)
+  assert.equal((await post('/api/discord/plan',{...step,id:'../bad'},botHeaders)).status,400)
+  const link=await (await post('/api/discord/plan',step,botHeaders)).json()
+  const route='/plan/'+link.code
+  assert.equal((await read(route)).discord,true)
+  assert.equal((await post(route+'/result/0',body)).status,404)
+  time+=604800001
+  assert.equal((await post(path+'/result/0',body)).status,404)
 })

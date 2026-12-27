@@ -24,7 +24,20 @@
 <form id="reply"><textarea rows="2" id="message" placeholder="Enter to send, Shift+Enter for a new line" aria-label="Reply to the player. Enter to send, Shift+Enter for a new line." maxlength="3500"></textarea><div class="row"><span class="spacer" id="summary"></span><button id="clear" type="button" hidden>Clear steps</button><button class="primary">Send reply</button></div></form>
 </section></main>
 <dialog id="builder"><div class="row"><h2 class="spacer">Build a support flow</h2><button data-close>Cancel</button></div><p>The player reviews each step on their Quest.</p>
-<div class="columns"><div class="panel"><h3>Available actions</h3><div id="actions"></div><button id="modStep">Suggest a mod change ＋</button></div>
+<div class="columns"><div class="panel"><h3>Available actions</h3><div id="actions"></div><button id="modStep">Suggest a mod change ＋</button>
+<h3>Beat Saber files</h3>
+<label>Request<select id="fileAction">
+<option value="song-list">List song folders</option><option value="song-info">Read map metadata</option>
+<option value="song-add">Add BeatSaver song</option><option value="song-remove">Back up and remove song</option>
+<option value="playlist-list">List playlists</option><option value="playlist-read">Read playlist tracks</option>
+<option value="playlist-add">Add BeatSaver playlist file</option><option value="playlist-remove">Back up and remove playlist</option>
+<option value="config-list">List mod configs</option><option value="config-read">Read safe config settings</option>
+<option value="config-edit">Change config setting</option></select></label>
+<label id="fileTarget" hidden><span id="targetHint"></span><input id="fileId" maxlength="120"></label>
+<div id="setting" hidden><label>Existing top-level setting<input id="settingKey" maxlength="48"></label>
+<label>New value<input id="settingValue" placeholder="true, false or integer up to 10000"></label></div>
+<p>Players review each step and can send the result to this case for seven days. Config values are limited to switches and small integers. Adding a playlist leaves songs alone.</p>
+<button id="fileStep">Add file request</button></div>
 <div><h3>Player preview <small id="count"></small></h3><ol id="steps"></ol><p id="emptyflow">Choose an action to get started.</p><button class="primary" id="add">Add to reply</button></div></div></dialog>
 <dialog id="modDialog"><div class="row"><h2 class="spacer">Suggest a mod change</h2><button data-close>Cancel</button></div><p>Beat Saber 1.40.8 · Quest</p>
 <label>Change<select id="operation"><option value="mod-add">Add</option><option value="mod-enable">Enable</option><option value="mod-disable">Disable</option><option value="mod-remove">Remove</option></select></label><label id="catalogLabel">Choose a mod<select id="catalog"></select></label><label id="installedLabel" hidden>Installed mod ID from the diagnostic<input id="installedId" maxlength="64" placeholder="chroma" list="knownIds" autocomplete="off"></label><datalist id="knownIds"></datalist><p id="impact"></p><button class="primary" id="chooseMod">Add to flow</button></dialog>
