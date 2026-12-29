@@ -6,16 +6,20 @@ Players see the staff member’s server nickname or Discord display name and any
 
 ## Discord commands
 
-Use these commands inside an existing player thread under `#support-logs`. The bot checks the thread's parent, owner and chat ID before sending a request. The confirmation and version result are private to the staff member who ran the command. The thread also records who sent a request.
+Choose the MBF Tools bot in the Discord command picker. In linked threads under `#support-logs`, the bot checks the parent, owner and chat ID before sending a request to the player. In configured help channels and invited private tickets, requests and approved results stay in that Discord channel or thread. Everyone with access can read them. Ordinary messages there never enter web chat.
+
+Staff need Manage Messages outside linked chats and for all file and installation requests. Version checks and command confirmations are private.
 
 | Command | Result |
 | --- | --- |
 | `/diagnostic` | Ask the player to review a diagnostic. Players without in-app requests can use Share Debug Logs and send the code in chat. |
 | `/screenshot` | Ask for a screenshot the player can review before sharing. |
 | `/recording` | Ask for a 15-second recording. The player can also attach a video manually. |
-| `/app-version` | Check the last reported MBF Tools version against the latest stable APK release. No message goes to the player. |
+| `/app-version` | Check the last reported MBF Tools version against the latest stable APK release. Supply a five-character log code outside linked chats. |
+| `/versions`, `/switch-version`, `/unmod` | Check available Beat Saber builds, request a switch or return to the official game. |
+| `/songs`, `/playlists`, `/config` | List or inspect items and request changes. The existing `/library` command also works. |
 
-Request links never expire. The link opens a review screen. The player decides whether to capture or send anything.
+File and installation requests last seven days. Diagnostic and capture links do not expire. Opening a link shares nothing. The player reviews the destination and decides what to share.
 
 The version check reads the 100 most recent thread posts for an in-app version or a player-shared diagnostic. A shared diagnostic describes the app at upload time. The bot also checks new log links and reports the version in Discord. An older Studio client can identify itself without a version number. In that case the bot reports the version as unknown until a diagnostic is available.
 
@@ -30,6 +34,8 @@ The bot opens an authenticated WebSocket to `wss://chat.mbf.tools/api/discord/ac
 The MBF Tools bot handles support in Discord. Its relay accepts authenticated requests at `/api/support-chat/messages`. The chat Worker uses `POST` to create a conversation thread and `PUT` to send or revise a message.
 
 Keep the Discord token on the bot host. The `mbf-support.service` unit loads it through systemd credentials. The Worker and chat gateway use separate credentials.
+
+Set `SUPPORT_COMMAND_CHANNEL_IDS` for Discord help channels and `SUPPORT_TICKET_CHANNEL_IDS` for private ticket parents on both bot processes. Use comma-separated IDs. Invite MBF Tools to each ticket that needs help. Grant the bot Attach Files wherever staff request results.
 
 Enable the Message Content intent and grant MBF Tools View Channel, Send Messages, Create Public Threads, Send Messages in Threads, Read Message History and Add Reactions in the support channel.
 
