@@ -30,3 +30,4 @@ nav a.active{color:white;background:#253a58;border-radius:8px}
 .workspace select,.workspace .panel button{width:auto;margin:0}
 #grant label{display:flex;align-items:center}
 #member{flex:1;min-width:180px}
+#history details{padding:12px;background:#102940;border-radius:8px}#history pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:22rem;overflow:auto}#history summary{cursor:pointer}

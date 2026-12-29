@@ -1,4 +1,33 @@
+const library = {
+  'game-versions':'Check installed and supported Beat Saber versions',
+  'game-switch':'Switch modded Beat Saber version', 'game-unmod':'Unmod Beat Saber via Meta Store',
+  'song-list':'List song folders', 'playlist-list':'List playlists', 'config-list':'List mod configs',
+  'config-read':'Read safe config settings', 'config-edit':'Change config setting',
+  'song-info':'Read map metadata', 'playlist-read':'Read playlist tracks',
+  'song-add':'Add BeatSaver song', 'playlist-add':'Add BeatSaver playlist file',
+  'song-remove':'Back up and remove song', 'playlist-remove':'Back up and remove playlist'
+}
+const sensitive = /key|pass|pin|code|reset|delete|wipe|save|backup|execute|token|secret|auth|cookie|login|session|account|credential|identity|user|email|url|host|port|path|file|command|script|debug|server|network|webhook|address|private|access|upload|download|remote|socket|tracking|telemetry/i
+function validLibraryStep(s) {
+  const count=Object.keys(s).length
+  if(s.action==='game-versions'||s.action==='game-unmod')return count===1
+  if(s.action==='game-switch')return count===2&&typeof s.id==='string'&&/^\d{1,3}\.\d{1,3}\.\d{1,3}(?:_\d{1,15})?$/.test(s.id)
+  if(s.action.endsWith('-list')) return count===1
+  if(typeof s.id!=='string'||count!==(s.action==='config-edit'?4:2))return false
+  if(s.action==='song-add')return /^[a-f0-9]{1,12}$/.test(s.id)
+  if(s.action==='playlist-add')return /^[1-9]\d{0,8}$/.test(s.id)
+  if(!/^[A-Za-z0-9_][A-Za-z0-9_ ()+.,-]{0,119}$/.test(s.id)||s.id.includes('..')||/[. ]$/.test(s.id))return false
+  if(s.action.startsWith('playlist-'))return /\.(bplist|json)$/i.test(s.id)
+  if(s.action.startsWith('config-')){
+    if(!/^[\w.-]+\.json$/i.test(s.id)||sensitive.test(s.id))return false
+    if(s.action==='config-edit')return typeof s.key==='string'&&/^[a-zA-Z][a-zA-Z0-9 _-]{0,47}$/.test(s.key)&&
+      !sensitive.test(s.key)&&(typeof s.value==='boolean'||(Number.isSafeInteger(s.value)&&Math.abs(s.value)<=10000))
+  }
+  return true
+}
+const describe=s=>actions[s.action]+(s.id?' · '+s.id:'')+(s.key?' · '+s.key+' = '+s.value:'')
 export const actions = {
+  ...library,
   diagnostic: 'Request diagnostic',
   screenshot: 'Request screenshot',
   video: 'Request a screen recording',
@@ -47,9 +76,17 @@ const needsCatalog = action => action==='mod-add' || action==='mod-enable'
 
 export function validSteps(steps, catalog) {
   if (!Array.isArray(steps) || steps.length < 1 || steps.length > 8) return false
+  if(steps.filter(s=>s?.action==='game-switch'||s?.action==='game-unmod').length>1)return false
   const seen = new Set()
   for (const step of steps) {
     if (!step || typeof step.action !== 'string' || !Object.hasOwn(actions,step.action)) return false
+    if(Object.hasOwn(library,step.action)){
+      if(!validLibraryStep(step))return false
+      const key=[step.action,step.id,step.key].join(':')
+      if(seen.has(key))return false
+      seen.add(key)
+      continue
+    }
     const mod = step.action.startsWith('mod-')
     if (Object.keys(step).length !== (mod ? 2 : 1)) return false
     if (mod) {
@@ -143,9 +180,13 @@ export function createService({store, upstream=fetch, now=Date.now, discordKey='
     })
     return new Response(body,{headers:{'Content-Type':'text/event-stream','Cache-Control':'no-store'}})
   }
-  async function createPlan(steps) {
+  const lifetime=7*86400000
+  async function createPlan(steps,caseId) {
     const code=token()
-    await store.set(['plan',code],{steps})
+    const scoped=steps.some(s=>Object.hasOwn(library,s.action))
+    const route=caseId?{caseId}:{discord:true}
+    await store.set(['plan',code],scoped?{steps,...route,expiresAt:now()+lifetime}:{steps},
+      scoped?{expireIn:lifetime}:undefined)
     return code
   }
   const remote = async (key, path, body, method=body?'POST':'GET') => {
@@ -185,13 +226,38 @@ export function createService({store, upstream=fetch, now=Date.now, discordKey='
       }catch{return error('Collection unavailable.',502)}
       finally{collecting--}
     }
+    const result=/^\/plan\/([a-f0-9]{32})\/result\/([0-7])$/.exec(path)
+    if(method==='POST'&&result){
+      if(request.headers.has('origin')||request.headers.get('content-type')!=='application/json'||
+          !(+request.headers.get('content-length')>0 && +request.headers.get('content-length')<=64000))return error('Invalid submission.')
+      const [,code,index]=result
+      const item=(await store.get(['plan',code])).value
+      const step=item?.steps[index]
+      if(!item?.caseId||!(item.expiresAt>now())||!Object.hasOwn(library,step?.action))return error('Unavailable.',404)
+      const body=await request.json().catch(()=>null)
+      if(typeof body?.result!=='string'||!body.result.trim()||body.result.length>12000||
+          typeof body.attempt!=='string'||!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(body.attempt)||Object.keys(body).length!==2)
+        return error('Invalid result.')
+      const key=['result',item.caseId,item.expiresAt,code,index]
+      const value={...body,label:describe(step),time:now()}
+      const saved=await store.atomic().check({key,versionstamp:null}).set(key,value,{expireIn:lifetime}).commit()
+      if(!saved.ok){
+        const prior=(await store.get(key)).value
+        if(prior?.attempt!==value.attempt||prior.result!==value.result)return error('Already submitted.',409)
+      }else {
+        await store.set(['last-result',item.caseId],{time:value.time,label:value.label},{expireIn:lifetime})
+        announce(item.caseId)
+      }
+      return new Response(null,{status:204})
+    }
     const plan = /^\/plan\/([a-f0-9]{32})$/.exec(path)
     if (method==='GET' && plan) {
       const item = (await store.get(['plan',plan[1]])).value
-      if (!item) return error('This request is unavailable. Ask support for another one.',404)
-      if (request.headers.get('accept')?.includes('application/json')) return json({steps:item.steps,expiresAt:neverExpires})
+      if (!item || item.expiresAt<=now()) return error('This request is unavailable. Ask support for another one.',404)
+      if (request.headers.get('accept')?.includes('application/json')) return json({steps:item.steps,expiresAt:item.expiresAt??neverExpires,
+        ...(item.caseId?{case:item.caseId.slice(-8)}:item.discord?{discord:true}:{})})
       return new Response('<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><link rel="stylesheet" href="/style.css"><title>Review support request</title><main class="login"><img src="/brand.png" alt="MBF Tools"><h1>Review on your Quest</h1><ol>'+
-        item.steps.map(s=>'<li>'+actions[s.action]+(s.id?' · '+s.id:'')+'</li>').join('')+
+        item.steps.map(s=>'<li>'+describe(s)+'</li>').join('')+
         '</ol><p>Choose which steps to approve in MBF Tools. No information has been shared.</p><a class="primary" href="mbftools://staff-plan/'+plan[1]+'">Review in MBF Tools</a></main>',
         {headers:{'Content-Type':'text/html; charset=utf-8'}})
     }
@@ -209,6 +275,13 @@ export function createService({store, upstream=fetch, now=Date.now, discordKey='
       if (!discordKey || request.headers.has('origin') ||
           request.headers.get('authorization')!=='Bearer '+discordKey) return error('Unauthorized.',401)
       const action=request.headers.get('x-support-action')
+      if(Object.hasOwn(library,action)){
+        if(request.headers.get('content-type')!=='application/json'||!(+request.headers.get('content-length')>0&&+request.headers.get('content-length')<=1024))
+          return error('Invalid step.')
+        const step=await request.json().catch(()=>null)
+        if(step?.action!==action||!validSteps([step],new Set()))return error('Invalid step.')
+        return json({code:await createPlan([step])},201)
+      }
       if (!['diagnostic','screenshot','video'].includes(action)) return error('Unknown request.')
       return json({code:await createPlan([{action}])},201)
     }
@@ -306,18 +379,25 @@ export function createService({store, upstream=fetch, now=Date.now, discordKey='
       const {conversations}=await remote(user.key,'conversations')
       user.inbox=new Set(conversations.map(c=>c.id))
       const cases=await Promise.all(conversations.map(async c=>{
-        const state=(await store.get(['case',c.id])).value
-        return {id:c.id,name:c.name,preview:c.lastMessagePreview,time:c.lastMessageAt,role:c.lastMessageRole,
-          resolved:Boolean(state?.resolved && state.resolved>=c.lastMessageAt)}
+        const [{value:state},{value:receipt}]=await Promise.all([store.get(['case',c.id]),store.get(['last-result',c.id])])
+        const newer=receipt?.time>c.lastMessageAt
+        const time=newer?receipt.time:c.lastMessageAt
+        return {id:c.id,name:c.name,preview:newer?'Quest response · '+receipt.label:c.lastMessagePreview,
+          time,role:newer?'user':c.lastMessageRole,resolved:Boolean(state?.resolved && state.resolved>=time)}
       }))
-      return json({cases,name:user.name})
+      return json({cases:cases.sort((a,b)=>b.time-a.time),name:user.name})
     }
     const id=method==='GET'?q.get('id'):body.id
     if (!validId(id)) return error('Select a conversation.')
     if (method==='GET'&&path==='/api/thread') {
       const {messages}=await remote(user.key,'messages?conversationId='+encodeURIComponent(id))
       const state=(await store.get(['case',id])).value
-      return json({messages:messages.map(({id,text,role,senderName,createdAt,editedAt,deletedAt,senderId})=>
+      const results=[]
+      for await(const {value} of store.list({prefix:['result',id]},{limit:64,reverse:true})){
+        results.push({label:value.label,result:value.result,time:value.time})
+      }
+      results.sort((a,b)=>b.time-a.time)
+      return json({results,messages:messages.map(({id,text,role,senderName,createdAt,editedAt,deletedAt,senderId})=>
         ({id,text,role,senderName,createdAt,editedAt,deletedAt,discord:senderId?.startsWith('discord:')})),note:state?.note||''})
     }
     if(method==='POST' && (path==='/api/edit'||path==='/api/delete')) {
@@ -361,8 +441,8 @@ export function createService({store, upstream=fetch, now=Date.now, discordKey='
         if (!user.inbox.has(id)) return error('Conversation not found.',404)
       }
       if (body.steps) {
-        const code=await createPlan(body.steps)
-        const summary=body.steps.map(s=>actions[s.action]+(s.id?' · '+s.id:'')).join(', ')
+        const code=await createPlan(body.steps,id)
+        const summary=body.steps.map(describe).join(', ')
         text=[text,summary,'[Review in MBF Tools]('+site+'/plan/'+code+') You can skip any step.'].filter(Boolean).join('\n\n')
       }
       const result=await remote(user.key,'messages',{conversationId:id,role:'support',senderName:user.name,senderId:'staff-'+user.name.replace(/\W/g,'_'),text})

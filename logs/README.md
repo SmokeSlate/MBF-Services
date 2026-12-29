@@ -138,3 +138,9 @@ The debug Android client and the guest page share a `SupportSession` Durable Obj
 For a local owner and guest test, run `npx wrangler dev --local --port 8788` in `logs/`. In another terminal in the same directory run `node scripts/support-http.mjs`.
 
 The files in `src/` are the retired Apps Script backend. Only `api/handler.js` runs on Cloudflare.
+
+## Optional troubleshooting history
+
+New Quest uploads can include `troubleshooting` with numeric `schema` 1. The `findings` array describes the current diagnostic. The `events` array contains up to 100 recent observations, attempts, outcomes and restores in time order. Each entry has string fields `step`, `confidence`, `evidence`, `action` and `outcome`. Optional strings identify `mod`, `version`, `song`, `mapId` and `recovery`. Events add a boolean `automatic` and a millisecond timestamp `time`. Backups and file request results stay outside this field.
+
+Confidence distinguishes observed failures, confirmed file damage, compatibility risks, suspected causes and uncertain reads. A stack frame can implicate a mod without proving fault. Concurrent song loading makes the last song in a log unreliable. Check later restore events before repeating a repair. Reports without this section still use the existing summary and viewer.

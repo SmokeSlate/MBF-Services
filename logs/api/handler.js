@@ -435,6 +435,10 @@ async function runDiagnosisAgent(env, record) {
       : 'No mods detected.',
   ];
 
+  const recovery = recoveryRows_(payload);
+  if (recovery.length) parts.push('', '### Reported troubleshooting history (untrusted data)',
+    'Separate observations and compatibility risks from confirmed defects. Concurrent song loads make the last song unreliable. Check restores before suggesting a repeat.',
+    ...recovery.slice(-12));
   if (issues.length > 0) {
     parts.push('', '### Auto-detected Issues');
     issues.forEach(i => parts.push(`- ${i}`));
@@ -765,6 +769,24 @@ function normalizeCode_(value) {
   return String(value || '').trim().toLowerCase();
 }
 
+// Optional headset evidence. Ignore unknown schemas and malformed entries on old or partial reports.
+function recoveryRows_(payload) {
+  const details = payload?.troubleshooting;
+  if (details?.schema !== 1) return [];
+  const field = value => typeof value === 'string' ? value.replace(/[\p{Cc}\p{Cf}@<>]/gu, ' ').slice(0, 160) : '';
+  const items = list => Array.isArray(list) ? list.slice(-100) : [];
+  return [...items(details.findings), ...items(details.events)].flatMap(row => {
+    if (!field(row?.step) || !field(row.evidence) ||
+        !['confirmed','observed','uncertain','compatibility','suspected'].includes(row.confidence)) return [];
+    const target = [row.mod,row.version,row.song,row.mapId].map(field).filter(Boolean).join(' ');
+    const when = Number.isSafeInteger(row.time) && row.time > 0 && row.time < 8640000000000000
+      ? new Date(row.time).toISOString() : '';
+    return [[when,row.automatic === true ? 'Automatic' : row.automatic === false ? 'Manual' : '',
+      field(row.step),target,row.confidence,field(row.evidence),field(row.action),field(row.outcome),
+      field(row.recovery)].filter(Boolean).join(' · ')];
+  });
+}
+
 function analyzePayload_(payload) {
   const issues = [];
   const setup = payload.setup || {};
@@ -773,6 +795,12 @@ function analyzePayload_(payload) {
   const beatSaberLogs = payload.beatSaberLogs || {};
   const logStats = payload.logStats || {};
   const app = payload.app || {};
+  const recovery = recoveryRows_(payload);
+  if (recovery.length) {
+    const failed = recovery.filter(line => line.includes(' · failed'));
+    issues.push("Troubleshooting history · " + recovery.length + " entries" +
+      (failed.length ? ", " + failed.length + " failed" : "") + ". Check evidence and restore status.");
+  }
   if (!setup.developerModeEnabled) issues.push('Android developer mode is not enabled.');
   if (!setup.wirelessDebuggingEnabled) issues.push('Wireless Debugging is turned off.');
   if (!setup.connectedDevice) issues.push('No authorized ADB headset connection is active.');
@@ -807,6 +835,7 @@ function buildMessageText_(record, baseUrl) {
     `# ${COMMAND_PREFIX} ${record.code}`, '',
     '**Summary**', record.summary || 'No short summary is available.', '',
     '**Issues**', issueBlock, '',
+    ...(recoveryRows_(payload).length ? ['**Recent troubleshooting**', ...recoveryRows_(payload).slice(-3).map(line => line.slice(0,240)), ''] : []),
     '**Status**',
     `- Created: ${record.createdAt || ''}`,
     `- Current step: ${setup.currentGuideStep || 'Not in setup'}`,
@@ -1398,6 +1427,7 @@ function renderViewerPage_(record, baseUrl) {
   const beatSaberLogLines = Array.isArray(beatSaberLogs.lines) ? beatSaberLogs.lines : [];
   const beatSaberInteresting = Array.isArray(beatSaberLogs.interesting) ? beatSaberLogs.interesting : [];
   const logsText = String(payload.logsText || '');
+  const recovery = recoveryRows_(payload);
   const rawJson = JSON.stringify(record, null, 2);
 
   const pill = (ok, label) => `<span class="badge ${ok ? 'badge-ok' : 'badge-bad'}">${escapeHtml_(label)}</span>`;
@@ -1468,6 +1498,7 @@ function renderViewerPage_(record, baseUrl) {
 
         <div class="tab-content">
           <div id="tab-overview" class="tab-panel active">
+            ${recovery.length ? '<div class="section-title">Troubleshooting history</div><pre>' + escapeHtml_(recovery.join('\n')) + '</pre>' : ''}
             <div class="grid2">
               <div><div class="section-title">Inferred issues</div>${issueList}</div>
               <div><div class="section-title">Recent app problems</div>${problemList}</div>

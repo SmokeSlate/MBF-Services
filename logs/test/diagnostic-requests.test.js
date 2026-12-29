@@ -36,3 +36,33 @@ test('legacy redirects preserve POST and preflights terminate locally', async ()
   assert.equal(preflight.status, 204);
   assert.equal(preflight.headers.get('location'), null);
 });
+
+test('old, partial and typed recovery reports round trip through the viewer and analyzer',async()=>{
+  const state = new Map();
+  const env = {LOGS:{get:key=>state.get(key),put:(key,value)=>state.set(key,value)}};
+  const event = {automatic:true,step:'song-metadata',mod:'songcore',version:'1.1.26',song:'123ab (demo)',
+    mapId:'123ab',confidence:'compatibility',evidence:'missing lightshowDataFilename <script>bad()</script>',
+    action:'inspect',outcome:'reported'};
+  for(const troubleshooting of [undefined,{schema:1,events:{},findings:[null,{}]},
+    {schema:1,findings:[event],events:[{...event,action:'repair',outcome:'failed',recovery:'Backup retained'}]}]){
+    const payload={app:{versionName:'4.0.4'},troubleshooting};
+    const upload=await worker.fetch(new Request('https://logs.mbf.tools/',{method:'POST',body:JSON.stringify(payload)}),env);
+    assert.equal(upload.status,200);
+    const {code,viewerUrl,messageUrl,dataUrl}=await upload.json();
+    const get=url=>worker.fetch(new Request(url),env);
+    const data=await (await get(dataUrl)).json();
+    assert.deepEqual(data.payload.troubleshooting,troubleshooting);
+    const html=await (await get(viewerUrl)).text();
+    const message=await (await get(messageUrl)).text();
+    const summary=await (await get('https://logs.mbf.tools/summary/'+code)).json();
+    if(Array.isArray(troubleshooting?.events)){
+      for(const body of [html,message]){
+        assert.match(body,/songcore 1\.1\.26/);
+        assert.match(body,/compatibility/);
+        assert.match(body,/Backup retained/);
+        assert.doesNotMatch(body,/<script>bad\(\)<\/script>/);
+      }
+      assert.match(summary.issues.join(' '),/1 failed/);
+    }else assert.doesNotMatch(html,/Troubleshooting history/);
+  }
+});
