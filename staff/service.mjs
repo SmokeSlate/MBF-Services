@@ -1,4 +1,6 @@
 const library = {
+  'game-versions':'Check installed and supported Beat Saber versions',
+  'game-switch':'Switch modded Beat Saber version', 'game-unmod':'Unmod Beat Saber via Meta Store',
   'song-list':'List song folders', 'playlist-list':'List playlists', 'config-list':'List mod configs',
   'config-read':'Read safe config settings', 'config-edit':'Change config setting',
   'song-info':'Read map metadata', 'playlist-read':'Read playlist tracks',
@@ -8,6 +10,8 @@ const library = {
 const sensitive = /key|pass|pin|code|reset|delete|wipe|save|backup|execute|token|secret|auth|cookie|login|session|account|credential|identity|user|email|url|host|port|path|file|command|script|debug|server|network|webhook|address|private|access|upload|download|remote|socket|tracking|telemetry/i
 function validLibraryStep(s) {
   const count=Object.keys(s).length
+  if(s.action==='game-versions'||s.action==='game-unmod')return count===1
+  if(s.action==='game-switch')return count===2&&typeof s.id==='string'&&/^\d{1,3}\.\d{1,3}\.\d{1,3}(?:_\d{1,15})?$/.test(s.id)
   if(s.action.endsWith('-list')) return count===1
   if(typeof s.id!=='string'||count!==(s.action==='config-edit'?4:2))return false
   if(s.action==='song-add')return /^[a-f0-9]{1,12}$/.test(s.id)
@@ -72,6 +76,7 @@ const needsCatalog = action => action==='mod-add' || action==='mod-enable'
 
 export function validSteps(steps, catalog) {
   if (!Array.isArray(steps) || steps.length < 1 || steps.length > 8) return false
+  if(steps.filter(s=>s?.action==='game-switch'||s?.action==='game-unmod').length>1)return false
   const seen = new Set()
   for (const step of steps) {
     if (!step || typeof step.action !== 'string' || !Object.hasOwn(actions,step.action)) return false

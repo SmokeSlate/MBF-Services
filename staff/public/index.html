@@ -25,6 +25,12 @@
 </section></main>
 <dialog id="builder"><div class="row"><h2 class="spacer">Build a support flow</h2><button data-close>Cancel</button></div><p>The player reviews each step on their Quest.</p>
 <div class="columns"><div class="panel"><h3>Available actions</h3><div id="actions"></div><button id="modStep">Suggest a mod change ＋</button>
+<h3>Beat Saber installation</h3>
+<button id="versions">Check installed and supported versions ＋</button>
+<label>Target version or full build<input id="gameVersion" placeholder="1.40.8 or 1.40.8_7379" maxlength="27" autocomplete="off"></label>
+<button id="switchVersion">Switch modded version ＋</button>
+<button id="unmod">Unmod via Meta Store ＋</button>
+<p id="gameHint">Changing a modded installation requires player approval, a shared save backup and a Meta Store reinstall. Private app data and music packs can be lost.</p>
 <h3>Beat Saber files</h3>
 <label>Request<select id="fileAction">
 <option value="song-list">List song folders</option><option value="song-info">Read map metadata</option>

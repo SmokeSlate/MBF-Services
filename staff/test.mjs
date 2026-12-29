@@ -319,3 +319,64 @@ test('staff file results are write-once, private to the case and expire with the
   time+=604800001
   assert.equal((await post(path+'/result/0',body)).status,404)
 })
+
+test('installation steps accept a single change and no package, URL or backup overrides',()=>{
+  const change={action:'game-switch',id:'1.40.8_7379'}
+  const unmod={action:'game-unmod'}
+  assert(validSteps([{action:'game-versions'},change,{action:'diagnostic'}],catalog))
+  assert(validSteps([unmod],catalog))
+  assert(validSteps([{...change,id:'1.40.8'}],catalog))
+  for(const steps of [[change,unmod],[change,{...change,id:'1.37.0'}],[{...unmod,id:'other'}],
+    [{...unmod,backup:false}],[{action:'game-versions',id:'x'}],[{...change,force:true}],
+    [{action:'game-switch'}],[{...change,id:'1.40.8; id'}],[{...change,id:'https://example.org'}]]) {
+    assert(!validSteps(steps,catalog))
+  }
+})
+
+test('staff can build a switch request and both origins issue installation links',async()=>{
+  const controls=new Map()
+  const node=()=>({value:'',dataset:{},children:[],append(){},replaceChildren(){},setCustomValidity(){},reportValidity(){}})
+  const document={createElement:node,querySelectorAll:()=>[],getElementById(id){
+    if(!controls.has(id))controls.set(id,node())
+    return controls.get(id)
+  }}
+  const context={document,fetch:()=>new Promise(()=>{})}
+  runInNewContext(readFileSync(new URL('./public/app.js',import.meta.url),'utf8'),context)
+  controls.get('gameVersion').value='bad'
+  controls.get('switchVersion').onclick()
+  assert.equal(runInNewContext('draft.length',context),0)
+  controls.get('gameVersion').value='1.40.8_7379'
+  controls.get('switchVersion').onclick()
+  assert(controls.get('unmod').disabled)
+  const steps=JSON.parse(runInNewContext('JSON.stringify(draft)',context))
+  assert.deepEqual(steps,[{action:'game-switch',id:'1.40.8_7379'}])
+  const db=new Map()
+  let message
+  const service=staff({discordKey:'bot-test',store:{get:k=>({value:db.get(String(k))}),set:(k,v)=>db.set(String(k),v)},
+    upstream:async(url,init)=>{
+      if(init.body)message=JSON.parse(init.body)
+      return Response.json({conversations:[{id:'abc'}]})
+    }})
+  const cookie=(await loginAs(service)).headers.get('set-cookie').split(';')[0]
+  const post=(path,data,headers)=>{
+    const body=JSON.stringify(data)
+    return service(new Request(origin+path,{method:'POST',body,headers:{...headers,
+      'content-type':'application/json','content-length':String(body.length)}}))
+  }
+  const read=async path=>(await service(new Request(origin+path,{headers:{accept:'application/json'}}))).json()
+  const reply={id:'abc',message:'',steps}
+  assert.equal((await post('/api/reply',reply,{origin})).status,401)
+  assert.equal((await post('/api/reply',reply,{origin,cookie})).status,200)
+  const plan=await read(message.text.match(/\/plan\/[a-f0-9]{32}/)[0])
+  assert.deepEqual(plan.steps,steps)
+  assert.equal(plan.case,'abc')
+  for(const step of [...steps,{action:'game-unmod'},{action:'game-versions'}]){
+    const headers={authorization:'Bearer bot-test','x-support-action':step.action}
+    assert.equal((await post('/api/discord/plan',{...step,force:true},headers)).status,400)
+    const res=await post('/api/discord/plan',step,headers)
+    assert.equal(res.status,201)
+    const item=await read('/plan/'+(await res.json()).code)
+    assert.equal(item.discord,true)
+    assert.deepEqual(item.steps,[step])
+  }
+})

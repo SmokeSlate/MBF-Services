@@ -1,5 +1,5 @@
 const $ = id => document.getElementById(id)
-const labels = {diagnostic:'Request diagnostic',screenshot:'Request screenshot',video:'Request recording',launch:'Open Beat Saber','mod-add':'Add','mod-enable':'Enable','mod-disable':'Disable','mod-remove':'Remove'}
+const labels = {'game-versions':'Check installed and supported versions','game-unmod':'Unmod via Meta Store','game-switch':'Switch modded version to',diagnostic:'Request diagnostic',screenshot:'Request screenshot',video:'Request recording',launch:'Open Beat Saber','mod-add':'Add','mod-enable':'Enable','mod-disable':'Disable','mod-remove':'Remove'}
 const hints = {diagnostic:'One log with installed mods, songs, recently played songs and playlists.',screenshot:'The next Quest screenshot is attached to the player’s draft.',video:'The next Quest recording is attached to the player’s draft when it stops.',launch:'Ask the player to test the game.'}
 const element = (tag,text,cls='') => { const node=document.createElement(tag);node.textContent=text;node.className=cls;return node }
 let cases=[],selected='',resolved=false,steps=[],draft=[],note='',last='',timer,loading=false,sending=false,epoch=0
@@ -204,19 +204,40 @@ function setSteps(value){
   $('summary').textContent=steps.map(title).join(' → ')
   $('flow').textContent=steps.length?'Edit flow':'Build a flow'
 }
+function gameStep(action){
+  const step={action}
+  if(action==='game-switch'){
+    step.id=$('gameVersion').value.trim()
+    if(!/^\d{1,3}\.\d{1,3}\.\d{1,3}(?:_\d{1,15})?$/.test(step.id)){
+      $('gameVersion').setCustomValidity('Use a version like 1.40.8 or a full build like 1.40.8_7379.')
+      $('gameVersion').reportValidity()
+      return
+    }
+    $('gameVersion').value=''
+  }
+  draft.push(step)
+  preview()
+}
+$('gameVersion').oninput=()=>$('gameVersion').setCustomValidity('')
+$('versions').onclick=()=>gameStep('game-versions')
+$('switchVersion').onclick=()=>gameStep('game-switch')
+$('unmod').onclick=()=>gameStep('game-unmod')
 function preview(){
   $('steps').replaceChildren()
   $('count').textContent=draft.length+' of 8';$('add').disabled=!draft.length;$('emptyflow').hidden=!!draft.length
   for(const [i,s] of draft.entries()){
     const row=element('li',''),line=element('div','','row')
     line.append(element('span',title(s),'spacer'),button('Remove',()=>{draft.splice(i,1);preview()}))
-    row.append(line,element('small',hints[s.action]||'Requires a separate confirmation on the headset.'));$('steps').append(row)
+    const hint=s.action==='game-switch'||s.action==='game-unmod'?$('gameHint').textContent:hints[s.action]
+    row.append(line,element('small',hint||'Requires a separate confirmation on the headset.'));$('steps').append(row)
   }
   for(const b of $('actions').children)b.disabled=draft.length>=8||draft.some(s=>s.action===b.dataset.action)
+  $('versions').disabled=draft.length>=8||draft.some(s=>s.action==='game-versions')
+  $('switchVersion').disabled=$('unmod').disabled=draft.length>=8||draft.some(s=>['game-switch','game-unmod'].includes(s.action))
   $('fileStep').disabled=draft.length>=8
   $('modStep').disabled=draft.length>=8
 }
-function builder(){draft=[...steps];$('fileAction').onchange();preview();$('builder').showModal()}
+function builder(){draft=[...steps];$('gameVersion').value='';$('gameVersion').oninput();$('fileAction').onchange();preview();$('builder').showModal()}
 async function mods(){
   $('installedId').value=''
   $('operation').onchange()

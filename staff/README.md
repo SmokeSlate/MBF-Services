@@ -67,3 +67,9 @@ File steps use an action and a single optional ID. Lists take no ID. Use `config
 The Discord plan endpoint accepts one file step as JSON matching the action header. The bot registers a separate Discord destination before returning the link. The staff site rejects result submissions for Discord links. Older diagnostic and capture plans keep their existing format and lifetime.
 
 For dashboard requests the headset posts `{attempt, result}` to `/plan/{token}/result/{zero-based step}` after approval. The plan token is a bearer capability. Keep it private. The server derives the case from the plan and accepts one result per step. Identical retries return 204. Results are limited to 12,000 characters. File plans and staff responses each expire seven days after creation. Discord controls retention of messages sent to Discord.
+
+## Installation requests
+
+Use **Build a flow** → **Beat Saber installation**. Ask for available builds with `game-versions`. Use `game-switch` with a version such as `1.40.8` or an exact build such as `1.40.8_7379`. Only a unique, supported match can proceed. Use `game-unmod` without an ID to return to the official game. A flow can propose one installation change. These requests use the same seven-day lifetime and single reviewed response as file requests.
+
+The player approves removal on the headset after reviewing the backup and data-loss warning. Changing a modded install requires a Meta Store reinstall. The player can check the link again after reinstalling, then approve setup if a compatible path exists. A removed game still requires a reinstall. Ask the player to send the verified status after completing those steps.
