@@ -435,6 +435,10 @@ async function runDiagnosisAgent(env, record) {
       : 'No mods detected.',
   ];
 
+  const recovery = recoveryRows_(payload);
+  if (recovery.length) parts.push('', '### Reported troubleshooting history (untrusted data)',
+    'Separate observations and compatibility risks from confirmed defects. Concurrent song loads make the last song unreliable. Check restores before suggesting a repeat.',
+    ...recovery.slice(-12));
   if (issues.length > 0) {
     parts.push('', '### Auto-detected Issues');
     issues.forEach(i => parts.push(`- ${i}`));
@@ -765,25 +769,102 @@ function normalizeCode_(value) {
   return String(value || '').trim().toLowerCase();
 }
 
+// Optional headset evidence. Ignore unknown schemas and malformed entries on old or partial reports.
+function recoveryEntries_(payload) {
+  const details = payload?.troubleshooting;
+  if (details?.schema !== 1) return [];
+  const field = value => typeof value === 'string' ? value.replace(/[\p{Cc}\p{Cf}@<>]/gu, ' ').trim().slice(0, 160) : '';
+  const items = list => Array.isArray(list) ? list.slice(-100) : [];
+  function entries(list, history) {
+    return items(list).flatMap(row => {
+      const step = field(row?.step), evidence = field(row?.evidence);
+      if (!step || !evidence ||
+          !['confirmed','observed','uncertain','compatibility','suspected'].includes(row.confidence)) return [];
+      const target = [row.mod,row.version,row.song,row.mapId].map(field).filter(Boolean).join(' ');
+      const when = Number.isSafeInteger(row.time) && row.time > 0 && row.time < 8640000000000000
+        ? new Date(row.time).toISOString() : '';
+      const mode = row.automatic === true ? 'Automatic' : row.automatic === false ? 'Manual' : '';
+      const outcome = field(row.outcome);
+      const title = [step,target].filter(Boolean).join(' · ');
+      const detail = [row.confidence,evidence,field(row.action),outcome,field(row.recovery)].filter(Boolean).join(' · ');
+      return [{history, outcome, title, detail, meta: [when,mode].filter(Boolean).join(' · ')}];
+    });
+  }
+  return [...entries(details.findings,false), ...entries(details.events,true)];
+}
+
+function recoveryRows_(payload) {
+  return recoveryEntries_(payload).map(row => [row.meta,row.title,row.detail].filter(Boolean).join(' · '));
+}
+
+function debugChecks_(payload, entries) {
+  const setup = payload.setup || {}, game = payload.beatSaber || {};
+  const stats = payload.logStats || {}, bs = payload.beatSaberLogs || {};
+  const checks = [];
+  const add = (issue, advice, tab) => checks.push({issue, advice, tab});
+  const failed = entries.filter(row => row.history && row.outcome === 'failed');
+  if (failed.length) add('Troubleshooting history · ' + failed.length + ' failed.',
+    'Check the latest outcome and backup status before repeating a repair.', 'history');
+  if (payload.recentTrackingWarning === true) add('Quest reported a tracking warning.',
+    'Check headset tracking and your boundary before launching Beat Saber again.', 'setup');
+  if (setup.developerModeEnabled === false) add('Android developer mode is not enabled.',
+    'Enable developer mode for this headset in the Meta Horizon app.', 'setup');
+  else if (setup.wirelessDebuggingEnabled === false) add('Wireless Debugging is turned off.',
+    'Turn on Wireless Debugging in the headset developer settings.', 'setup');
+  else if (setup.connectedDevice === '' || setup.connectedDevice === false) add('No authorized ADB headset connection is active.',
+    'Reconnect in MBF Tools and accept the debugging prompt on the headset.', 'setup');
+  if (payload.network?.hasActiveNetwork === false) add('No active network was reported.',
+    'Reconnect the headset to Wi-Fi before retrying downloads.', 'setup');
+  if (game.installed === false) add('The selected game is not installed.',
+    'Check the selected package and game installation.', 'setup');
+  if (game.installed && payload.mods?.available !== false && payload.mods?.count === 0)
+    add('No mods were detected for this version.', 'If you expected mods, check the selected game version.', 'mods');
+  const crash = typeof payload.latestBeatSaberCrash === 'string' ? payload.latestBeatSaberCrash.trim() : '';
+  if (crash) {
+    const packages = new Map();
+    if (payload.mods?.available !== false && Array.isArray(payload.mods?.items)) {
+      for (const item of payload.mods.items) {
+        const match = typeof item === 'string' && /^([\w+.-]{1,64})_v(\d[\w.+-]{0,47})$/.exec(item);
+        if (!match) continue;
+        const id = match[1].toLowerCase();
+        packages.set(id, packages.has(id) ? null : match[1] + ' ' + match[2]);
+      }
+    }
+    let lead = '';
+    for (const frame of crash.matchAll(/^(#\d+)\s+pc\s+[a-f\d]+\s+\S*?\/lib([\w+.-]+)\.so\b/gim)) {
+      const mod = packages.get(frame[2].toLowerCase());
+      if (mod) {
+        lead = 'Frame ' + frame[1] + ' references ' + mod + '. Check its compatibility with this game version. The cause is still uncertain.';
+        break;
+      }
+    }
+    add('A Beat Saber crash was recorded.', lead || 'Review the crash frames and the game log before the crash.', 'bslogs');
+  }
+  // Concurrent loads can interleave. Only use a song named on a failure line.
+  const lines = Array.isArray(bs.lines) ? bs.lines : [];
+  const failure = lines.find(line => typeof line === 'string' &&
+    /\b(?:failed to (?:load|parse)|error (?:loading|parsing))\s+[^\r\n]{0,400}(?:\/CustomLevels\/|custom_level_)[^/\r\n]+/i.test(line.slice(0,1200)));
+  if (failure) add('Beat Saber reported a song loading error.',
+    'Check the song files named in this line. ' + failure.slice(0,300), 'bslogs');
+  else if (!crash && Array.isArray(bs.interesting) && bs.interesting.length)
+    add('Beat Saber logs contain flagged lines.', 'Check the lines around the first error.', 'bslogs');
+  if (setup.currentGuideStep && (payload.app?.setupComplete ?? setup.setupComplete) === false)
+    add('Setup is incomplete.', 'Resume the guide at ' + String(setup.currentGuideStep).slice(0,80) + '.', 'setup');
+  if (stats.errorCount > 0 || stats.warnCount > 0) {
+    const errors = stats.errorCount > 0;
+    const count = Number(errors ? stats.errorCount : stats.warnCount);
+    add(count + (errors ? ' app error' : ' app warning') + (count === 1 ? '' : 's') + ' recorded.',
+      'Check recent app problems near the time of the failure.', 'applogs');
+  }
+  return checks;
+}
+
 function analyzePayload_(payload) {
-  const issues = [];
-  const setup = payload.setup || {};
-  const beatSaber = payload.beatSaber || {};
-  const mods = payload.mods || {};
-  const beatSaberLogs = payload.beatSaberLogs || {};
-  const logStats = payload.logStats || {};
-  const app = payload.app || {};
-  if (!setup.developerModeEnabled) issues.push('Android developer mode is not enabled.');
-  if (!setup.wirelessDebuggingEnabled) issues.push('Wireless Debugging is turned off.');
-  if (!setup.connectedDevice) issues.push('No authorized ADB headset connection is active.');
-  if (beatSaber.packageName && !beatSaber.installed) issues.push(`Beat Saber package ${beatSaber.packageName} is not installed.`);
-  if (Number(logStats.errorCount || 0) > 0) issues.push(`${logStats.errorCount} error log lines were captured.`);
-  else if (Number(logStats.warnCount || 0) > 0) issues.push(`${logStats.warnCount} warning log lines were captured.`);
-  if (beatSaber.installed && Number(mods.count || 0) === 0) issues.push('Beat Saber is installed but no current mods were detected.');
-  const interesting = Array.isArray(beatSaberLogs.interesting) ? beatSaberLogs.interesting : [];
-  if (interesting.length > 0) issues.push('Beat Saber logs include crash, exception, or error text.');
-  else if (Number(beatSaberLogs.lineCount || 0) > 0) issues.push(`Beat Saber log bundle included ${beatSaberLogs.lineCount} matching line(s).`);
-  if (setup.currentGuideStep && !app.setupComplete) issues.push(`User is currently on setup step: ${setup.currentGuideStep}.`);
+  const entries = recoveryEntries_(payload);
+  const issues = debugChecks_(payload, entries).map(check => check.issue);
+  const setup = payload.setup || {}, beatSaber = payload.beatSaber || {};
+  const findings = entries.filter(row => !row.history);
+  if (findings.length) issues.push('Headset findings · ' + findings.length + '. Review the evidence in the viewer.');
   let summary;
   if (issues.length > 0) summary = issues.slice(0, 3).join(' ');
   else if (setup.connectedDevice && beatSaber.installed) summary = 'Setup looks healthy. ADB is connected and Beat Saber is installed.';
@@ -801,12 +882,14 @@ function buildMessageText_(record, baseUrl) {
   const modItems = Array.isArray(mods.items) ? mods.items.slice(0, 15) : [];
   const modSuffix = Array.isArray(mods.items) && mods.items.length > 15 ? ` (+${mods.items.length - 15} more)` : '';
   const issueItems = Array.isArray(record.issues) ? record.issues.slice(0, 6) : [];
+  const recovery = recoveryRows_(payload);
   const issueBlock = issueItems.length > 0 ? issueItems.map(i => `- ${i}`).join('\n') : '- No explicit issues were inferred.';
   const modsLine = modItems.length > 0 ? modItems.join(', ') + modSuffix : 'none detected';
   return [
     `# ${COMMAND_PREFIX} ${record.code}`, '',
     '**Summary**', record.summary || 'No short summary is available.', '',
     '**Issues**', issueBlock, '',
+    ...(recovery.length ? ['**Recent troubleshooting**', ...recovery.slice(-3).map(line => line.slice(0,240)), ''] : []),
     '**Status**',
     `- Created: ${record.createdAt || ''}`,
     `- Current step: ${setup.currentGuideStep || 'Not in setup'}`,
@@ -1386,6 +1469,123 @@ function renderAdminPage_(rows) {
 
 // ─── Viewer HTML ──────────────────────────────────────────────────────────────
 
+// Runs in the viewer only after Library opens. Keep report URLs and folder names private.
+const SONG_LIBRARY_SCRIPT = String.raw`
+function initSongLibrary() {
+  const cache = new Map();
+  function identify(name) {
+    const match = /^(?:custom_level_)?([a-f0-9]{40}|[a-f0-9]{1,8})(?=$|\s+\()/i.exec(name.trim());
+    return match ? match[1].toLowerCase() : '';
+  }
+
+  async function resolve(keys) {
+    const missing = [...new Set(keys.filter(key => key && !cache.has(key)))];
+    for (const hashes of [true, false]) {
+      const batch = missing.filter(key => (key.length === 40) === hashes);
+      if (!batch.length) continue;
+      const endpoint = hashes ? 'hash/' : 'ids/';
+      const request = fetch('https://api.beatsaver.com/maps/' + endpoint + batch.join(','), {
+        referrerPolicy: 'no-referrer', credentials: 'omit', signal: AbortSignal.timeout(10000)
+      }).then(async response => {
+        if (response.status === 404) return {};
+        if (!response.ok) throw new Error();
+        return response.json();
+      });
+      for (const key of batch) {
+        cache.set(key, request.then(data => {
+          const map = data.id ? data : data[key];
+          if (!map?.metadata || !/^[a-f0-9]{1,8}$/i.test(map.id)) return null;
+          const version = hashes ? map.versions.find(v => v.hash.toLowerCase() === key)
+            : map.id.toLowerCase() === key && map.versions.find(v => v.state === 'Published');
+          return version ? {map, version} : null;
+        }).catch(() => null));
+      }
+    }
+    return Promise.all(keys.map(key => cache.get(key)));
+  }
+
+  function add(parent, tag, text, cls = '') {
+    const node = document.createElement(tag);
+    node.textContent = text;
+    node.className = cls;
+    parent.append(node);
+    return node;
+  }
+
+  function card(parent, name, result) {
+    const row = add(parent, 'article', '', 'song');
+    const {map,version} = result || {};
+    if (version && /^[a-f0-9]{40}$/i.test(version.hash)) {
+      const image = add(row, 'img', '');
+      image.alt = '';
+      image.loading = 'lazy';
+      image.referrerPolicy = 'no-referrer';
+      image.onerror = () => image.remove();
+      image.src = 'https://cfcdn.beatsaver.com/' + version.hash.toLowerCase() + '.jpg';
+    }
+    const body = add(row, 'div', '');
+    if (!map) {
+      add(body, 'strong', name);
+      row.title = identify(name) ? 'BeatSaver details unavailable' : 'No map ID in folder name';
+      return;
+    }
+    const m = map.metadata;
+    const link = add(body, 'a', m.songName || map.name || name);
+    link.href = 'https://beatsaver.com/maps/' + map.id;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    add(body, 'div', [m.songAuthorName, m.levelAuthorName && 'Mapped by ' + m.levelAuthorName].filter(Boolean).join(' · '));
+    const seconds = Math.round(m.duration);
+    const duration = seconds > 0 ? Math.floor(seconds / 60) + ':' + String(seconds % 60).padStart(2,'0') : '';
+    const diffs = Array.isArray(version.diffs) ? [...new Set(version.diffs.map(d => d?.difficulty === 'ExpertPlus' ? 'Expert+' : d?.difficulty))] : [];
+    row.title = [name, duration, m.bpm && m.bpm + ' BPM', diffs.join(', ')].filter(Boolean).join(' · ');
+  }
+
+  for (const group of document.querySelectorAll('.songs[data-items]')) {
+    const items = JSON.parse(group.dataset.items).filter(name => typeof name === 'string');
+    const input = group.querySelector('input');
+    const status = group.querySelector('[role=status]');
+    const rows = group.querySelector('.song-list');
+    const more = group.querySelector('button');
+    const searchText = new Map();
+    let generation = 0;
+    async function show(append = false) {
+      const current = ++generation;
+      const q = input.value.trim().toLowerCase();
+      const matches = items.filter(name => (searchText.get(name) || name.toLowerCase()).includes(q));
+      const start = append ? rows.childElementCount : 0;
+      const names = matches.slice(start, start + 12);
+      const keys = names.map(identify);
+      more.disabled = true;
+      if (!append) rows.replaceChildren();
+      status.textContent = 'Looking up songs…';
+      const details = await resolve(keys);
+      if (current !== generation) return;
+      names.forEach((name,i) => {
+        const map = details[i]?.map;
+        if (map) {
+          const m = map.metadata;
+          searchText.set(name,[name,map.id,m.songName,m.songAuthorName,m.levelAuthorName].join(' ').toLowerCase());
+        }
+        card(rows,name,details[i]);
+      });
+      status.textContent = rows.childElementCount + ' of ' + matches.length;
+      more.hidden = rows.childElementCount >= matches.length;
+      more.disabled = false;
+    }
+    let timer;
+    input.oninput = () => {
+      clearTimeout(timer);
+      generation++;
+      more.disabled = true;
+      timer = setTimeout(show,250);
+    };
+    more.onclick = () => show(true);
+    show();
+  }
+}
+`;
+
 function renderViewerPage_(record, baseUrl) {
   const payload = record.payload || {};
   const setup = payload.setup || {};
@@ -1394,156 +1594,190 @@ function renderViewerPage_(record, baseUrl) {
   const beatSaberLogs = payload.beatSaberLogs || {};
   const logStats = payload.logStats || {};
   const recentProblems = Array.isArray(logStats.recentProblems) ? logStats.recentProblems : [];
-  const modItems = Array.isArray(mods.items) ? mods.items : [];
   const beatSaberLogLines = Array.isArray(beatSaberLogs.lines) ? beatSaberLogs.lines : [];
   const beatSaberInteresting = Array.isArray(beatSaberLogs.interesting) ? beatSaberLogs.interesting : [];
   const logsText = String(payload.logsText || '');
+  const recovery = recoveryEntries_(payload);
   const rawJson = JSON.stringify(record, null, 2);
 
-  const pill = (ok, label) => `<span class="badge ${ok ? 'badge-ok' : 'badge-bad'}">${escapeHtml_(label)}</span>`;
-  const bsStatus = beatSaber.installed ? 'badge-ok' : 'badge-warn';
-
-  const issueList = Array.isArray(record.issues) && record.issues.length > 0
-    ? record.issues.map(i => `<div style="background:#0d1825;border-radius:8px;padding:9px 12px;margin-bottom:5px;font-size:14px;display:flex;gap:8px;align-items:flex-start;"><span style="color:#ff7070;margin-top:1px;">⚠</span><span>${escapeHtml_(i)}</span></div>`).join('')
-    : '<p class="muted">No explicit issues were inferred.</p>';
-  const problemList = recentProblems.length > 0
-    ? `<ul>${recentProblems.map(l => `<li>${escapeHtml_(l)}</li>`).join('')}</ul>`
-    : '<p class="muted">No recent warning or error lines were captured.</p>';
-  const modList = modItems.length > 0
-    ? modItems.map(i => `<div style="background:#0d1825;border-radius:8px;padding:8px 12px;margin-bottom:4px;font-size:14px;">${escapeHtml_(i)}</div>`).join('')
-    : '<p class="muted">No installed mods were detected.</p>';
-  const beatSaberProblems = beatSaberInteresting.length > 0
-    ? `<ul>${beatSaberInteresting.map(l => `<li>${escapeHtml_(l)}</li>`).join('')}</ul>`
-    : '<p class="muted">No Beat Saber error-like lines were detected.</p>';
-
+  const app = payload.app || {}, device = payload.device || {};
+  const network = payload.network || {}, runtime = payload.runtime || {};
+  const checks = debugChecks_(payload, recovery);
+  const findings = recovery.filter(row => !row.history);
+  const history = recovery.filter(row => row.history).reverse();
+  const esc = escapeHtml_;
+  const value = v => v == null || v === '' || typeof v === 'object' ? 'Unknown' : esc(String(v));
+  const yes = v => typeof v === 'boolean' ? (v ? 'Yes' : 'No') : 'Unknown';
+  const memory = n => Number.isFinite(n) ? Math.round(n / 1048576) + ' MiB' : 'Unknown';
+  const facts = (title, rows) => `<section><h2 class="section-title">${title}</h2>${Object.entries(rows).map(([key,v]) =>
+    `<div class="fact-row"><span class="fact-key">${key}</span><span class="fact-val">${value(v)}</span></div>`).join('')}</section>`;
+  const count = group => group?.available === false ? 'Unavailable' :
+    group?.count ?? (Array.isArray(group?.items) ? group.items.length : undefined);
+  const library = payload.library || {};
+  const inventory = (title,group) => `<section><h2 class="section-title">${title} · ${value(count(group))}</h2>${
+    group?.available === false ? `<p class="muted">${esc(group.reason || 'The headset could not read this list.')}</p>` :
+    Array.isArray(group?.items) && group.items.length ? output(group.items.join('\n'),title) :
+    `<p class="muted">${count(group) === 0 ? 'None found.' : 'No list included.'}</p>`}</section>`;
+  function songs(title, group) {
+    if (group?.available === false || !Array.isArray(group?.items) || !group.items.length) return inventory(title,group);
+    return `<section class="songs" data-items="${esc(JSON.stringify(group.items))}">
+      <h2 class="section-title">${title} · ${value(count(group))}</h2>
+      <input type="search" placeholder="Search IDs or loaded songs" aria-label="Filter ${title}">
+      <span class="muted" role="status"></span><div class="song-list"></div>
+      <button type="button" class="btn" hidden>Show more</button></section>`;
+  }
+  function output(text, label) {
+    return `<div class="output"><input type="search" placeholder="Filter lines" aria-label="Filter ${label}"><span class="muted" role="status"></span><pre>${esc(text)}</pre></div>`;
+  }
+  const list = rows => rows.length ? `<pre>${esc(rows.join('\n'))}</pre>` : '<p class="muted">No highlights included.</p>';
+  const timestamp = iso => esc(String(iso || '').replace(/T(\d\d:\d\d:\d\d)\.\d+Z\b/, ' $1 UTC'));
+  const entry = row => `<article><strong>${esc(row.title)}</strong> <span class="muted">${timestamp(row.meta)}</span><div>${esc(row.detail)}</div></article>`;
+  const tabs = {overview:'Overview',setup:'Setup',mods:'Mods',library:'Library',
+    ...(history.length ? {history:'Troubleshooting history'} : {}),bslogs:'Beat Saber Logs',applogs:'App Logs',json:'Raw JSON'};
+  const stats = {'Headset':device.model,'MBF Tools':app.versionName,'Beat Saber':beatSaber.versionName,
+    Mods:count(mods), Songs:count(library.songs),
+    ADB:setup.connectedDevice == null ? undefined : setup.connectedDevice ? 'Connected' : 'Disconnected', Errors:logStats.errorCount, Warnings:logStats.warnCount};
+  const appText = logsText.trim() ? logsText : (Array.isArray(payload.logs) ? payload.logs.map(line =>
+    typeof line === 'string' ? line : [line?.time,line?.level,line?.tag,line?.message].filter(Boolean).join(' ')).join('\n') : '');
+  const crash = typeof payload.latestBeatSaberCrash === 'string' ? payload.latestBeatSaberCrash.trim() : '';
   return `<!doctype html>
-<html>
-  <head>
-    <meta charset="utf-8"/>
-    <meta name="viewport" content="width=device-width,initial-scale=1"/>
-    <meta name="theme-color" content="#99d9ea"/>
-    <title>MBF Tools Debug Viewer</title>
-    <style>
-      ${BASE_STYLE}
-      .ai-result{white-space:pre-wrap;background:#111;border-radius:8px;padding:14px;font-size:14px;line-height:1.6;}
-    </style>
-  </head>
-  <body>
-    <script>${ANIM_BG_SCRIPT}</script>
-    <div class="page">
-      <div class="main">
-
-        <!-- Header -->
-        <div class="container">
-          <h1 style="font-size:22px;margin-bottom:6px;">MBF Tools Debug Viewer</h1>
-          <p style="margin:0 0 10px;font-size:15px;color:#cde;">${escapeHtml_(record.summary || 'No short summary is available.')}</p>
-          <p class="muted" style="margin:0 0 12px;">Code: <code style="font-family:Consolas,monospace;background:#111;padding:1px 5px;border-radius:4px;">${escapeHtml_(record.code || '')}</code> &nbsp;·&nbsp; Command: <code style="font-family:Consolas,monospace;background:#111;padding:1px 5px;border-radius:4px;">${escapeHtml_(record.command || '')}</code> &nbsp;·&nbsp; ${escapeHtml_(record.createdAt || '')}</p>
-          <div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:14px;">
-            ${pill(!!setup.connectedDevice, 'ADB ' + (setup.connectedDevice ? 'connected' : 'not connected'))}
-            ${pill(!!setup.wirelessDebuggingEnabled, 'Wireless Debugging ' + (setup.wirelessDebuggingEnabled ? 'on' : 'off'))}
-            ${pill(!!setup.developerModeEnabled, 'Developer mode ' + (setup.developerModeEnabled ? 'on' : 'off'))}
-            <span class="badge ${bsStatus}">Beat Saber ${escapeHtml_(beatSaber.installed ? 'installed' : 'not found')}</span>
-          </div>
-          <!-- Stats bar -->
-          <div class="grid4">
-            <div class="stat-box"><div class="stat-label">Guide step</div><div class="stat-value">${escapeHtml_(setup.currentGuideStep || 'Not in setup')}</div></div>
-            <div class="stat-box"><div class="stat-label">ADB</div><div class="stat-value">${escapeHtml_(setup.connectedDevice ? setup.connectedDevice : 'Not connected')}</div></div>
-            <div class="stat-box"><div class="stat-label">Beat Saber</div><div class="stat-value">${escapeHtml_(beatSaber.installed ? (beatSaber.versionName || 'Installed') : 'Not installed')}</div></div>
-            <div class="stat-box"><div class="stat-label">Mods</div><div class="stat-value">${escapeHtml_(String(Number(mods.count || 0)))}</div></div>
-            <div class="stat-box"><div class="stat-label">Errors</div><div class="stat-value" style="color:${Number(logStats.errorCount||0)>0?'#ff7070':'#fff'}">${escapeHtml_(String(Number(logStats.errorCount || 0)))}</div></div>
-            <div class="stat-box"><div class="stat-label">Warnings</div><div class="stat-value" style="color:${Number(logStats.warnCount||0)>0?'#ffc43a':'#fff'}">${escapeHtml_(String(Number(logStats.warnCount || 0)))}</div></div>
-            <div class="stat-box"><div class="stat-label">BS log lines</div><div class="stat-value">${escapeHtml_(String(Number(beatSaberLogs.lineCount || 0)))}</div></div>
-          </div>
-        </div><!-- end .container (header) -->
-
-        <!-- Browser tabs -->
-        <div class="tab-bar">
-          <button class="tab active" type="button" data-tab="tab-overview">Overview</button>
-          <button class="tab" type="button" data-tab="tab-setup">Setup</button>
-          <button class="tab" type="button" data-tab="tab-mods">Mods</button>
-          <button class="tab" type="button" data-tab="tab-bslogs">Beat Saber Logs</button>
-          <button class="tab" type="button" data-tab="tab-applogs">App Logs</button>
-          <button class="tab" type="button" data-tab="tab-json">Raw JSON</button>
+<html lang="en">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1"/>
+  <meta name="theme-color" content="#002040"/>
+  <title>MBF Tools Debug Viewer · ${esc(record.code)}</title>
+  <style>
+    ${BASE_STYLE}
+    .main{overflow-wrap:anywhere;line-height:1.5}
+    .grid2{grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:18px}
+    .grid4{grid-template-columns:repeat(auto-fit,minmax(min(100%,128px),1fr))}
+    .heading,.check,.output{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+    .heading,.check{justify-content:space-between}
+    #tab-library>.grid2{margin:12px 0 24px}
+    .songs{display:flex;flex-direction:column;align-items:stretch;gap:12px}
+    .songs h2,.songs .song{margin:0}
+    .songs button{min-height:40px}
+    .song-list{display:grid;grid-template-columns:minmax(0,1fr);gap:3px}
+    .song{display:flex;align-items:center;gap:9px;padding:6px 10px;font-size:12px;line-height:1.35}
+    .song img{width:36px;height:36px;border-radius:6px}.song>div{min-width:0}
+    .song a,.song strong{color:#fff;font-size:14px}
+    .errors{color:#ff9292}.warnings{color:#ffd079}
+    h1{font-size:22px} h1 code{color:#99d9ea}
+    article{background:#0d1825;border-radius:8px;padding:12px 16px;margin-bottom:8px;color:#c8d7ea;font-size:14px}
+    article strong{color:white;font-size:15px}
+    .check strong{color:#ffd079}.check>div{flex:1 1 240px}
+    section+section,.grid2{margin-top:18px}.grid2>section{margin:0;min-width:0}
+    pre{max-height:60vh;margin:0;overflow-wrap:anywhere}.output pre{width:100%}
+    input{max-width:100%;padding:10px;background:#172638;color:white;border:0;border-radius:6px}
+    input::placeholder{color:#b8c8da}
+    @media(max-width:540px){.container,.tab-content{padding:12px}.grid4{grid-template-columns:repeat(2,minmax(0,1fr))}}
+  </style>
+</head>
+<body>
+  <script>${ANIM_BG_SCRIPT}</script>
+  <main class="page"><div class="main">
+    <header class="container">
+      <div class="heading"><h1>MBF Tools <code>${esc(record.code)}</code></h1>
+        <button class="btn" id="copy" type="button">Copy link</button></div>
+      <p class="muted">${esc(record.command)} &nbsp;·&nbsp; ${timestamp(record.createdAt)}</p>
+      <div class="grid4">${Object.entries(stats).map(([label,v]) =>
+        `<div class="stat-box"><div class="stat-label">${label}</div><div class="stat-value ${['Errors','Warnings'].includes(label) && v > 0 ? label.toLowerCase() : ''}">${value(v)}</div></div>`).join('')}</div>
+    </header>
+    <nav class="tab-bar" aria-label="Report sections">${Object.entries(tabs).map(([key,label]) =>
+      `<button class="tab${key === 'overview' ? ' active' : ''}" type="button" data-tab="tab-${key}">${label}</button>`).join('')}</nav>
+    <div class="tab-content">
+      <div id="tab-overview" class="tab-panel active">
+        <section><h2 class="section-title">Automatic debug</h2>
+          ${checks.map(({issue,advice,tab}) => `<article class="check"><div><strong>${esc(issue)}</strong><div>${esc(advice)}</div></div>
+            <button type="button" class="btn" data-open="tab-${tab}">${tabs[tab]}</button></article>`).join('')}
+          ${!checks.length && !findings.length ? '<p class="muted">No known problems found in the supplied data. Missing fields are skipped.</p>' : ''}
+          ${findings.map(entry).join('')}
+          ${history.length ? `<h2 class="section-title">Latest troubleshooting action</h2>${entry(history[0])}<button class="btn" data-open="tab-history">View history (${history.length})</button>` : ''}
+        </section>
+        <div class="grid2">
+          <section><h2 class="section-title">Recent app problems</h2>${list(recentProblems.slice(-6))}</section>
+          <section><h2 class="section-title">Beat Saber highlights</h2>${list(beatSaberInteresting.slice(-6))}</section>
         </div>
-
-        <div class="tab-content">
-          <div id="tab-overview" class="tab-panel active">
-            <div class="grid2">
-              <div><div class="section-title">Inferred issues</div>${issueList}</div>
-              <div><div class="section-title">Recent app problems</div>${problemList}</div>
-              <div><div class="section-title">Beat Saber log highlights</div>${beatSaberProblems}</div>
-              <div><div class="section-title">Quick facts</div>
-                <div class="fact-row"><span class="fact-key">Pairing port</span><span class="fact-val">${escapeHtml_(String(setup.pairingPort || 'Unknown'))}</span></div>
-                <div class="fact-row"><span class="fact-key">Debug port</span><span class="fact-val">${escapeHtml_(String(setup.debugPort || 'Unknown'))}</span></div>
-                <div class="fact-row"><span class="fact-key">Package</span><span class="fact-val">${escapeHtml_(beatSaber.packageName || 'Unknown')}</span></div>
-                <div class="fact-row"><span class="fact-key">Version</span><span class="fact-val">${escapeHtml_(beatSaber.versionName || 'Unknown')}</span></div>
-              </div>
-            </div>
-          </div>
-
-          <div id="tab-setup" class="tab-panel">
-            <div class="grid2">
-              <div><div class="section-title">Setup status</div>
-                <div class="fact-row"><span class="fact-key">Developer mode</span><span class="fact-val">${escapeHtml_(setup.developerModeEnabled ? 'On' : 'Off')}</span></div>
-                <div class="fact-row"><span class="fact-key">Wireless Debugging</span><span class="fact-val">${escapeHtml_(setup.wirelessDebuggingEnabled ? 'On' : 'Off')}</span></div>
-                <div class="fact-row"><span class="fact-key">Connected device</span><span class="fact-val">${escapeHtml_(setup.connectedDevice || 'Not connected')}</span></div>
-                <div class="fact-row"><span class="fact-key">Current guide step</span><span class="fact-val">${escapeHtml_(setup.currentGuideStep || 'Not in setup')}</span></div>
-                <div class="fact-row"><span class="fact-key">Pairing port</span><span class="fact-val">${escapeHtml_(String(setup.pairingPort || 'Unknown'))}</span></div>
-                <div class="fact-row"><span class="fact-key">Debug port</span><span class="fact-val">${escapeHtml_(String(setup.debugPort || 'Unknown'))}</span></div>
-              </div>
-              <div><div class="section-title">Beat Saber status</div>
-                <div class="fact-row"><span class="fact-key">Installed</span><span class="fact-val">${escapeHtml_(beatSaber.installed ? 'Yes' : 'No')}</span></div>
-                <div class="fact-row"><span class="fact-key">Package</span><span class="fact-val">${escapeHtml_(beatSaber.packageName || 'Unknown')}</span></div>
-                <div class="fact-row"><span class="fact-key">Version</span><span class="fact-val">${escapeHtml_(beatSaber.versionName || 'Unknown')}</span></div>
-                <div class="fact-row"><span class="fact-key">Detected mods</span><span class="fact-val">${escapeHtml_(String(Number(mods.count || 0)))}</span></div>
-                <div class="fact-row"><span class="fact-key">Beat Saber log lines</span><span class="fact-val">${escapeHtml_(String(Number(beatSaberLogs.lineCount || 0)))}</span></div>
-              </div>
-            </div>
-          </div>
-
-          <div id="tab-mods" class="tab-panel">
-            <div class="section-title">Detected mods &nbsp;<span class="muted">${escapeHtml_(String(Number(mods.count || 0)))} detected</span></div>
-            ${modList}
-          </div>
-
-          <div id="tab-bslogs" class="tab-panel">
-            <div class="grid2">
-              <div><div class="section-title">Beat Saber log highlights</div>${beatSaberProblems}</div>
-              <div><div class="section-title">Beat Saber logs</div>
-                ${beatSaberLogLines.length > 0 ? `<pre>${escapeHtml_(beatSaberLogLines.join('\n'))}</pre>` : '<p class="muted">No Beat Saber log lines were included in this upload.</p>'}
-              </div>
-            </div>
-          </div>
-
-          <div id="tab-applogs" class="tab-panel">
-            <div class="grid2">
-              <div><div class="section-title">Recent app problems</div>${problemList}</div>
-              <div><div class="section-title">App log output</div>
-                ${logsText.trim() ? `<pre>${escapeHtml_(logsText)}</pre>` : '<p class="muted">No app log output was included in this upload.</p>'}
-              </div>
-            </div>
-          </div>
-
-          <div id="tab-json" class="tab-panel">
-            <div class="section-title">Raw JSON</div>
-            <pre>${escapeHtml_(rawJson)}</pre>
-          </div>
-        </div><!-- end .tab-content -->
-
       </div>
+      <div id="tab-setup" class="tab-panel"><div class="grid2">
+        ${facts('Setup',{'Guide step':setup.currentGuideStep,'Setup complete':yes(app.setupComplete ?? setup.setupComplete),
+          'Developer mode':yes(setup.developerModeEnabled),'Wireless debugging':yes(setup.wirelessDebuggingEnabled),
+          'Bridge permissions':yes(setup.hasBridgePermissions),'ADB device':setup.connectedDevice === '' ? 'Disconnected' : setup.connectedDevice,
+          'Pairing port':setup.pairingPort,'Debug port':setup.debugPort})}
+        ${facts('Device',{Manufacturer:device.manufacturer,Model:device.model,Product:device.product,Android:device.release,
+          SDK:device.sdkInt,Fingerprint:device.fingerprint,'Recent tracking warning':yes(payload.recentTrackingWarning)})}
+        ${facts('Software',{'MBF Tools':app.versionName,Build:app.versionCode,'Game installed':yes(beatSaber.installed),
+          Package:beatSaber.packageName,Version:beatSaber.versionName,'Version code':beatSaber.versionCode,'Exported at':payload.exportedAt})}
+        ${facts('Network',{'Active network':yes(network.hasActiveNetwork),'Wi-Fi':yes(network.hasWifiTransport),
+          'Internet capability':yes(network.hasInternetCapability)})}
+        ${facts('App runtime',{Processors:runtime.processors,'Heap limit':memory(runtime.maxMemory),
+          'Allocated heap':memory(runtime.totalMemory),'Free heap':memory(runtime.freeMemory)})}
+      </div></div>
+      <div id="tab-mods" class="tab-panel">${inventory('Installed mods',mods)}</div>
+      <div id="tab-library" class="tab-panel">
+        <div class="grid2">${songs('Songs',library.songs)}
+        ${songs('Recently played',library.recent)}</div>${inventory('Playlists',library.playlists)}</div>
+      ${history.length ? `<div id="tab-history" class="tab-panel"><h2 class="section-title">Troubleshooting history</h2>${history.map(entry).join('')}</div>` : ''}
+      <div id="tab-bslogs" class="tab-panel">
+        ${crash ? `<section><h2 class="section-title">Latest Beat Saber crash</h2><pre>${esc(crash)}</pre></section>` : ''}
+        <section><h2 class="section-title">Beat Saber highlights</h2>${list(beatSaberInteresting)}</section>
+        <section><h2 class="section-title">Beat Saber logs · ${value(beatSaberLogs.source)} · ${value(beatSaberLogs.lineCount ?? beatSaberLogLines.length)} lines</h2>
+          ${beatSaberLogLines.length ? output(beatSaberLogLines.join('\n'),'Beat Saber logs') : '<p class="muted">No game logs included.</p>'}</section>
+      </div>
+      <div id="tab-applogs" class="tab-panel">
+        <section><h2 class="section-title">Recent app problems</h2>${list(recentProblems)}</section>
+        <section><h2 class="section-title">App logs</h2>${appText ? output(appText,'app logs') : '<p class="muted">No app logs included.</p>'}</section>
+      </div>
+      <div id="tab-json" class="tab-panel"><h2 class="section-title">Raw JSON</h2><pre>${esc(rawJson)}</pre></div>
     </div>
-    <script>
-      (function(){
-        const tabs=Array.from(document.querySelectorAll('.tab'));
-        const panels=Array.from(document.querySelectorAll('.tab-panel'));
-        function setTab(t){
-          tabs.forEach(b=>{const a=b.getAttribute('data-tab')===t;b.classList.toggle('active',a);});
-          panels.forEach(p=>p.classList.toggle('active',p.id===t));
-        }
-        tabs.forEach(b=>b.addEventListener('click',()=>setTab(b.getAttribute('data-tab'))));
-      })();
-    </script>
-  </body>
+  </div></main>
+  <script>
+    const tabs = Array.from(document.querySelectorAll('.tab'));
+    ${SONG_LIBRARY_SCRIPT}
+    let libraryOpened = false;
+    function selectTab(id) {
+      if (id === 'tab-library' && !libraryOpened) {
+        libraryOpened = true;
+        initSongLibrary();
+      }
+      for (const tab of tabs) {
+        const active = tab.dataset.tab === id;
+        tab.classList.toggle('active', active);
+        tab.setAttribute('aria-pressed', String(active));
+        document.getElementById(tab.dataset.tab).classList.toggle('active', active);
+      }
+    }
+    selectTab('tab-overview');
+    tabs.forEach(tab => tab.onclick = () => selectTab(tab.dataset.tab));
+    document.querySelectorAll('[data-open]').forEach(button => button.onclick = () => {
+      const tab = tabs.find(t => t.dataset.tab === button.dataset.open);
+      tab.click();
+      tab.focus();
+      tab.scrollIntoView({block:'nearest',inline:'nearest'});
+    });
+    document.querySelectorAll('.output').forEach(box => {
+      const input = box.querySelector('input'), pre = box.querySelector('pre');
+      const lines = pre.textContent.split('\\n');
+      input.oninput = () => {
+        const query = input.value.trim().toLowerCase();
+        const matches = query ? lines.filter(line => line.toLowerCase().includes(query)) : lines;
+        box.querySelector('span').textContent = query ? matches.length + ' of ' + lines.length : '';
+        pre.textContent = matches.join('\\n');
+        pre.scrollTop = 0;
+      };
+    });
+    const copy = document.getElementById('copy');
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(location.href);
+        copy.textContent = 'Link copied';
+      } catch {
+        copy.textContent = 'Copy the URL from your address bar';
+      }
+    };
+  </script>
+</body>
 </html>`;
 }
 

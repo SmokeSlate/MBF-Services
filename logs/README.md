@@ -24,6 +24,27 @@ The old host `logs.sm0ke.org` answers CORS preflights directly and returns HTTP 
 
 Production base URL: `https://logs.mbf.tools`
 
+## Automatic debug
+
+The Worker checks reports on upload and again when someone opens the viewer.
+Older reports keep their stored summaries. The viewer checks the available fields
+without calling an AI service or changing anything on the headset.
+
+A crash frame can identify a matching installed mod version. It cannot prove
+which mod caused the crash. Song checks use explicit loader errors because
+several songs can load at once. The viewer separates current findings from
+past repairs and restores in version 1 of the Quest troubleshooting report.
+The message route includes the last three troubleshooting entries. Explicit
+diagnosis requests include up to twelve entries.
+
+### Song details
+
+Opening Library sends the visible BeatSaver IDs and map hashes to BeatSaver
+in batches of up to 12 per list. The browser omits the report URL and cookies.
+The viewer keeps folder names and recent hashes visible when details are
+unavailable. Search covers all original entries and the titles, artists and
+mappers of songs already loaded.
+
 ## Follow-up requests
 
 Send a nonempty `question` of up to 4,000 characters. Optional `history` accepts up to ten messages. Each message needs a `user` or `assistant` role and a string `content` of up to 4,000 characters. The Worker forwards just these two fields and supplies its own system message. Invalid requests return 400 before consuming quota.
