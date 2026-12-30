@@ -20,7 +20,7 @@ npm ci --prefix logs
 npm ci --prefix chat
 npm run check --prefix logs
 python -m unittest discover -s logs/examples/tests
-node --test staff/test.mjs chat-worker/discord.test.mjs
+node --test staff/test.mjs chat-worker/*.test.mjs
 npm test --prefix chat
 logs/node_modules/.bin/wrangler deploy --dry-run --config chat-worker/wrangler.toml --outdir .wrangler-check
 ```
@@ -28,6 +28,8 @@ logs/node_modules/.bin/wrangler deploy --dry-run --config chat-worker/wrangler.t
 Both Workers use the Wrangler version locked in `logs/package-lock.json`. Tests use local fixtures and temporary databases. The chat gateway defaults to the live API when started manually. Set `CHAT_WORKER` to a test endpoint before sending messages.
 
 ## Deployment
+
+Follow the [chat rollout checklist](chat-worker/README.md) before applying migration 0004. Pause all chat writers and verify the recovered history before resuming them.
 
 CI tests the services and bundles the Workers without deploying. Each service keeps its existing domain, deployment configuration and storage. Follow the service guides above for manual updates. Keep tunnel credentials, secrets, uploads and database files out of Git. The chat tunnel also routes wiki traffic.
 

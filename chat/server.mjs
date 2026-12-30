@@ -24,9 +24,9 @@ app.use((req, res, next) => {
     if (/^\/support(?:\/(?:index\.html|old_index\.html)?)?$/i.test(req.path)) {
       res.set('Content-Security-Policy', "default-src 'none'; script-src 'self'; form-action https://chat.mbf.tools; frame-ancestors 'none'")
       res.set('Referrer-Policy', 'origin')
-      return res.sendFile(root + 'resume.html')
+      return res.sendFile('resume.html', { root })
     }
-    if (req.path === '/resume.js') return res.sendFile(root + 'resume.js')
+    if (req.path === '/resume.js') return res.sendFile('resume.js', { root })
     return res.redirect(308, wiki + req.originalUrl)
   }
   if (req.method !== 'GET' && req.get('origin') && req.get('origin') !== chat &&
@@ -73,13 +73,14 @@ app.all(['/api/messages', '/api/presence', '/api/stream'], async (req, res) => {
   const messages = req.path === '/api/messages'
   if (req.method !== 'GET' && !(messages && ['POST', 'DELETE', 'PATCH'].includes(req.method))) return res.sendStatus(405)
   const url = new URL(req.path, worker)
-  for (const key of ['conversationId', 'after']) {
+  for (const key of ['conversationId', 'after', 'cursor', 'limit']) {
     if (typeof req.query[key] === 'string') url.searchParams.set(key, req.query[key])
   }
   const controller = new AbortController()
   res.on('close', () => controller.abort())
   const headers = { 'Content-Type': 'application/json', 'X-Client-Token': req.get('X-Client-Token') || '' }
   const stream = req.path === '/api/stream'
+  if (stream && req.get('Last-Event-ID')) headers['Last-Event-ID'] = req.get('Last-Event-ID')
   const timeout = setTimeout(() => controller.abort(), stream ? 300000 : 20000)
   try {
     const previous = messages && req.method === 'DELETE'
@@ -113,8 +114,8 @@ app.all(['/api/messages', '/api/presence', '/api/stream'], async (req, res) => {
 await installMedia(app, process.env.MEDIA_DIR || root + 'data')
 app.get('/health', (_, res) => res.json({ ok: true }))
 app.get(['/support', '/support/index.html', '/support/old_index.html'], (req, res) => res.redirect(308, chat + '/' + new URL(req.url, chat).search))
-app.get('/inter.woff2', (_, res) => res.sendFile(root + 'node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2'))
-app.get('/markdown.mjs', (_, res) => res.sendFile(root + 'node_modules/markdown-it/dist/browser/markdown-it.esm.min.mjs'))
+app.get('/inter.woff2', (_, res) => res.sendFile('node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2', { root }))
+app.get('/markdown.mjs', (_, res) => res.sendFile('node_modules/markdown-it/dist/browser/markdown-it.esm.min.mjs', { root }))
 app.use(express.static(root + 'public'))
 app.use((_, res) => res.sendStatus(404))
 app.use((err, req, res, next) => {
@@ -122,5 +123,5 @@ app.use((err, req, res, next) => {
   if (!err.status) console.error(err.code || err.name)
   res.status(err.status || 500).json({ error: 'Request failed. Please try again.' })
 })
-const server = app.listen(process.env.PORT || 8080, process.env.HOST || '127.0.0.1', () => console.log('Listening on port ' + server.address().port))
+export const server = app.listen(process.env.PORT || 8080, process.env.HOST || '127.0.0.1', () => console.log('Listening on port ' + server.address().port))
 activity.attach(server)

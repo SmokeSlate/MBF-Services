@@ -1,6 +1,7 @@
 import { discordRevision, sanitizeDiscordLabel } from "../chat/discord.mjs";
 
-const MAX_MESSAGES = 200;
+const MAX_MESSAGES = 200; // Page size, never a retention limit.
+const MAX_MUTATION_RETRIES = 32;
 const MAX_MESSAGE_LENGTH = 8000;
 const MAX_BOT_INBOX_LIMIT = 100;
 const MAX_REQUEST_ID_LENGTH = 128;
@@ -173,12 +174,8 @@ export default {
         return await handleStream(request, env);
       }
 
-      if (path === "/api/messages" && request.method === "PATCH") {
-        return await handlePatchMessage(request, env, ctx);
-      }
-
-      if (path === "/api/messages" && request.method === "DELETE") {
-        return await handleDeleteMessage(request, env, ctx);
+      if (path === "/api/messages" && ["PATCH", "DELETE"].includes(request.method)) {
+        return await handleRevision(request, env, ctx);
       }
 
       if (path === "/api/snippets" && request.method === "GET") {
@@ -232,9 +229,10 @@ async function handleGetMessages(request, env) {
   }
 
   const isAdmin = isAdminRequest(request, env);
+  const cursor = readCursor(url.searchParams.get("cursor"));
   const conversation = await readConversation(env, conversationId);
   if (!conversation) {
-    return jsonResponse({ messages: [] }, 200, request, env);
+    return jsonResponse({ messages: [], cursor: 0, hasMore: false }, 200, request, env);
   }
   if (!isAdmin) {
     const token =
@@ -246,25 +244,13 @@ async function handleGetMessages(request, env) {
     }
   }
 
-  const afterParam = url.searchParams.get("after");
-  let after = afterParam ? Number(afterParam) : 0;
-  if (Number.isNaN(after) || after < 0) {
-    after = 0;
-  }
-
-  const limitParam = url.searchParams.get("limit");
-  let limit = limitParam ? Number(limitParam) : MAX_MESSAGES;
-  if (Number.isNaN(limit) || limit <= 0) {
-    limit = MAX_MESSAGES;
-  }
-  limit = Math.min(limit, MAX_MESSAGES);
-
-  const messages = readMessagesFromJson(conversation.messagesJson, {
-    after,
-    limit,
-    includeDeleted: isAdmin,
+  const page = readMessagePage(conversation.messagesJson, {
+    cursor,
+    after: Number(url.searchParams.get("after")) || 0,
+    limit: Math.min(parsePositiveInteger(url.searchParams.get("limit"), MAX_MESSAGES), MAX_MESSAGES),
+    isAdmin,
   });
-  return jsonResponse({ messages }, 200, request, env);
+  return jsonResponse(page, 200, request, env);
 }
 
 async function handleStream(request, env) {
@@ -282,29 +268,25 @@ async function handleStream(request, env) {
     "";
   const meta = await readConversation(env, conversationId);
   if (!isAdmin && (!meta || !token || token !== meta.token)) throw new HttpError(403, "Unauthorized");
-  const revisions = conversation => parseMessagesJson(conversation?.messagesJson)
-    .filter(m => m.editedAt || m.deletedAt)
-    .map(m => [m.id, m.editedAt, m.deletedAt].join(":")).join(",");
-  let lastRevisions = revisions(meta);
-
-  const afterParam = url.searchParams.get("after");
-  let lastMessageAt = afterParam ? Number(afterParam) : 0;
-  if (Number.isNaN(lastMessageAt) || lastMessageAt < 0) {
-    lastMessageAt = 0;
-  }
+  let cursor = readCursor(request.headers.get("Last-Event-ID")) ??
+    readCursor(url.searchParams.get("cursor"));
+  // Old clients only understand creates and refresh hints, not tombstones.
+  const legacy = cursor === null;
+  let after = Number(url.searchParams.get("after")) || 0;
+  let lastRevision = legacy ? latestChange(parseMessagesJson(meta?.messagesJson)) : 0;
 
   const encoder = new TextEncoder();
   let closed = false;
   let pollTimer = null;
   let heartbeatTimer = null;
   let idlePolls = 0;
-  let inFlight = false;
 
   const write = (controller, payload) => {
     controller.enqueue(encoder.encode(payload));
   };
 
   const sendEvent = (controller, event, data) => {
+    if (!legacy && event === "messages") write(controller, `id: ${data.cursor}\n`);
     write(controller, `event: ${event}\n`);
     write(controller, `data: ${JSON.stringify(data)}\n\n`);
   };
@@ -319,13 +301,9 @@ async function handleStream(request, env) {
       if (closed) {
         return;
       }
-      if (inFlight) {
-        schedulePoll(controller);
-        return;
-      }
-      inFlight = true;
       try {
         const conversation = await readConversation(env, conversationId);
+        if (closed) return;
         if (!conversation) {
           idlePolls = Math.min(idlePolls + 1, 5);
           return;
@@ -336,32 +314,28 @@ async function handleStream(request, env) {
           controller.close();
           return;
         }
-        const current = revisions(conversation);
-        if (current !== lastRevisions) {
-          lastRevisions = current;
-          sendEvent(controller, "refresh", {});
+        const page = readMessagePage(conversation.messagesJson, { cursor, after, isAdmin });
+        if (legacy) {
+          if (page.cursor !== lastRevision) {
+            lastRevision = page.cursor;
+            sendEvent(controller, "refresh", {});
+          }
+          if (page.messages.length) after = page.messages.at(-1).createdAt;
+        } else {
+          cursor = page.cursor;
         }
-        const messages = readMessagesFromJson(conversation.messagesJson, {
-          after: lastMessageAt,
-          limit: MAX_MESSAGES,
-          includeDeleted: isAdmin,
-        });
-        if (messages.length) {
-          lastMessageAt = Math.max(
-            lastMessageAt,
-            ...messages.map((msg) => msg.createdAt || 0)
-          );
-          sendEvent(controller, "messages", { messages });
+        if (page.messages.length) {
+          sendEvent(controller, "messages", page);
           idlePolls = 0;
         } else {
           idlePolls = Math.min(idlePolls + 1, 5);
         }
       } catch (error) {
+        if (closed) return;
         sendEvent(controller, "error", {
           error: error && error.message ? error.message : "Stream error",
         });
       } finally {
-        inFlight = false;
         if (!closed) schedulePoll(controller);
       }
     }, delay);
@@ -417,7 +391,7 @@ async function handleBotInbox(request, env) {
       last_message_preview as lastMessagePreview,
       last_message_sender_name as lastMessageSenderName
     FROM conversations
-    WHERE last_message_role = 'user'
+    WHERE last_message_role = 'user' AND length(trim(token)) > 0
     ORDER BY last_message_at ASC, id ASC
     LIMIT ?`
   ).bind(limit + 1).all();
@@ -441,7 +415,7 @@ async function handleBotConversation(request, env, conversationId) {
     throw new HttpError(400, "conversationId required");
   }
   const conversation = await readConversation(env, conversationId);
-  if (!conversation) {
+  if (!conversation?.token.trim()) {
     throw new HttpError(404, "Conversation not found");
   }
   const url = new URL(request.url);
@@ -492,12 +466,13 @@ async function handleBotReply(request, env, ctx) {
   }
 
   const conversation = await readConversation(env, conversationId);
-  if (!conversation) {
+  if (!conversation?.token.trim()) {
     throw new HttpError(404, "Conversation not found");
   }
   const result = await appendConversationMessage(env, {
     conversation,
     conversationId,
+    requireVisitor: true,
     senderId,
     senderName,
     text,
@@ -520,11 +495,11 @@ async function handleBotReply(request, env, ctx) {
 async function handlePostMessage(request, env, ctx) {
   ensureDb(env);
   const payload = await readJson(request);
-  const conversationId = (payload.conversationId || "").trim();
-  const senderId = (payload.senderId || "").trim();
-  const senderName = (payload.senderName || "Guest").trim() || "Guest";
+  const conversationId = stringField(payload.conversationId);
+  const senderId = stringField(payload.senderId);
+  const senderName = stringField(payload.senderName) || "Guest";
   const rawText = typeof payload.text === "string" ? payload.text.trim() : "";
-  const role = (payload.role || "user").trim();
+  const role = payload.role === undefined ? "user" : stringField(payload.role);
 
   if (!conversationId || !senderId || !rawText) {
     throw new HttpError(400, "Missing fields");
@@ -533,6 +508,9 @@ async function handlePostMessage(request, env, ctx) {
     throw new HttpError(400, `Message must be ${MAX_MESSAGE_LENGTH} characters or fewer`);
   }
 
+  if (!["user", "support"].includes(role)) {
+    throw new HttpError(400, "Invalid role");
+  }
   if (role === "support") {
     requireAdmin(request, env);
   }
@@ -549,28 +527,19 @@ async function handlePostMessage(request, env, ctx) {
     throw new HttpError(400, "Message empty");
   }
 
-  const conversation = await readConversation(env, conversationId);
-
-  const providedToken = payload.clientToken || request.headers.get("X-Client-Token") || "";
-  if (conversation && role !== "support") {
-    if (!providedToken || providedToken !== conversation.token) {
-      throw new HttpError(403, "Unauthorized");
-    }
-  }
   const result = await appendConversationMessage(env, {
-    conversation,
     conversationId,
     senderId,
     senderName,
     text,
     role,
-    clientToken: providedToken,
+    clientToken: stringField(payload.clientToken) || request.headers.get("X-Client-Token") || "",
   });
 
   relayMessageToDiscord(result.message, env, ctx);
 
   return jsonResponse(
-    { ok: true, message: result.message, clientToken: result.clientToken },
+    { ok: true, message: projectMessage(result.message, isAdminRequest(request, env)), clientToken: result.clientToken },
     200,
     request,
     env
@@ -630,257 +599,101 @@ async function reviseDiscordReply(request, env, ctx) {
     throw new HttpError(400, "Invalid Discord revision");
   }
   const conversation = await readConversationByDiscordThread(env, threadId);
-  const messages = parseMessagesJson(conversation?.messagesJson);
-  const m = messages.find(item => item.role === "support" && item.requestId === "discord:" + id
-    && item.senderId.startsWith("discord:"));
-  if (!m || (!deleting && m.senderId !== "discord:" + stringField(payload.senderId))) {
-    throw new HttpError(404, "No matching Discord reply");
-  }
-  if (!m.deletedAt && (deleting || m.text !== text)) {
-    const now = Math.max(Date.now(), (m.editedAt || m.createdAt) + 1);
-    m.originalText ||= m.text;
-    if (deleting) {
-      m.deletedAt = now;
-      m.deletedBy = "discord";
-    } else {
-      m.text = text;
-      m.editedAt = now;
-      m.editedBy = m.senderId;
+  if (!conversation) throw new HttpError(404, "No matching Discord reply");
+  const revised = await mutateConversation(env, conversation.id, (messages, current, changeSeq) => {
+    const message = messages.find(item => item.role === "support" && item.requestId === "discord:" + id
+      && item.senderId.startsWith("discord:"));
+    if (current.discordThreadId !== threadId || !message ||
+        (!deleting && message.senderId !== "discord:" + stringField(payload.senderId))) {
+      throw new HttpError(404, "No matching Discord reply");
     }
-    await updateConversationRecord(env, conversation.id, messages, getLastVisibleMessage(messages), conversation.messagesJson);
-    // A human's own edit is already visible in Discord. Only update an existing
-    // correction or preserve the deleted reply for the private staff thread.
-    if (deleting || m.discordCorrection) relayMessageToDiscord(m, env, ctx);
-  }
+    if (message.deletedAt || (!deleting && message.text === text)) return { unchanged: true };
+    reviseMessage(message, changeSeq, deleting, text, deleting ? "discord" : message.senderId);
+    return { result: message };
+  });
+  if (revised && (deleting || revised.discordCorrection)) relayMessageToDiscord(revised, env, ctx);
   return jsonResponse({ ok: true, managed: true }, 200, request, env);
 }
 
 async function appendConversationMessage(env, input) {
-  const conversation = input.conversation || await readConversation(env, input.conversationId);
-  const messages = parseMessagesJson(conversation?.messagesJson);
-
-  if (input.requestId) {
-    const existing = messages.find((message) => message.requestId === input.requestId);
-    if (existing) {
-      return {
-        message: existing,
-        clientToken: conversation?.token || "",
-        duplicate: true,
-      };
+  const id = crypto.randomUUID();
+  return mutateConversation(env, input.conversationId, (messages, conversation, changeSeq) => {
+    if (input.requireVisitor && !conversation?.token.trim()) throw new HttpError(404, "Conversation not found");
+    if (conversation && input.role !== "support" &&
+        (!input.clientToken || input.clientToken !== conversation.token)) {
+      throw new HttpError(403, "Unauthorized");
     }
-  }
-
-  if (input.replyToMessageId) {
-    const target = messages.find(
-      (message) => message.id === input.replyToMessageId && !message.deletedAt
-    );
-    if (!target) {
+    const clientToken = conversation ? conversation.token : input.clientToken || generateToken();
+    if (input.requestId) {
+      const existing = messages.find(message => message.requestId === input.requestId);
+      if (existing) return { unchanged: true, result: { message: existing, clientToken, duplicate: true } };
+    }
+    if (input.replyToMessageId && !messages.some(m => m.id === input.replyToMessageId && !m.deletedAt)) {
       throw new HttpError(400, "replyToMessageId does not match a visible message");
     }
-  }
-
-  const now = Math.max(Date.now(), (messages.at(-1)?.createdAt || 0) + 1);
-  const clientToken = conversation?.token || input.clientToken || generateToken();
-  const message = {
-    id: crypto.randomUUID(),
-    conversationId: input.conversationId,
-    senderId: input.senderId,
-    senderName: input.senderName,
-    text: input.text,
-    role: input.role,
-    createdAt: now,
-    ...(input.replyToMessageId ? { replyToMessageId: input.replyToMessageId } : {}),
-    ...(input.requestId ? { requestId: input.requestId } : {}),
-  };
-
-  messages.push(message);
-  const trimmed = messages.length > MAX_MESSAGES ? messages.slice(-MAX_MESSAGES) : messages;
-  const conversationName = conversation?.name || input.senderName || `Guest ${input.conversationId}`;
-  const write = await env.DB.prepare(
-    `INSERT INTO conversations (
+    const message = normalizeMessage({
       id,
-      name,
-      created_at,
-      last_message_at,
-      last_message_preview,
-      last_message_role,
-      last_message_sender_name,
-      token,
-      messages_json
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET
-      name = COALESCE(NULLIF(conversations.name, ''), excluded.name),
-      last_message_at = excluded.last_message_at,
-      last_message_preview = excluded.last_message_preview,
-      last_message_role = excluded.last_message_role,
-      last_message_sender_name = excluded.last_message_sender_name,
-      token = COALESCE(conversations.token, excluded.token),
-      messages_json = excluded.messages_json
-    WHERE conversations.messages_json IS ?`
-  ).bind(
-    input.conversationId,
-    conversationName,
-    now,
-    now,
-    previewText(input.text),
-    input.role,
-    input.senderName,
-    clientToken,
-    JSON.stringify(trimmed),
-    conversation?.messagesJson ?? null
-  ).run();
-
-  if ((write.meta?.changes ?? write.changes) === 0) {
-    if (!conversation || input.retry) throw new HttpError(409, "Conversation changed. Please retry.");
-    return appendConversationMessage(env, { ...input, conversation: null, retry: true });
-  }
-
-  return { message, clientToken, duplicate: false };
+      conversationId: input.conversationId,
+      senderId: input.senderId,
+      senderName: input.senderName,
+      text: input.text,
+      role: input.role,
+      createdAt: Math.max(Date.now(), (messages.at(-1)?.createdAt || 0) + 1),
+      createdSeq: changeSeq,
+      changeSeq,
+      replyToMessageId: input.replyToMessageId,
+      requestId: input.requestId,
+    });
+    messages.push(message);
+    return { result: { message, clientToken, duplicate: false } };
+  }, !input.conversation);
 }
 
-async function handlePatchMessage(request, env, ctx) {
+function reviseMessage(message, changeSeq, deleting, text, actor) {
+  const now = Math.max(Date.now(), (message.editedAt || message.createdAt) + 1);
+  message.originalText ||= message.text;
+  message.changeSeq = changeSeq;
+  if (deleting) Object.assign(message, { deletedAt: now, deletedBy: actor });
+  else Object.assign(message, { text, editedAt: now, editedBy: actor });
+}
+
+async function handleRevision(request, env, ctx) {
   ensureDb(env);
   const payload = await readJson(request);
-  const url = new URL(request.url);
-  const conversationId = (payload.conversationId || url.searchParams.get("conversationId") || "").trim();
-  const messageId = (payload.messageId || payload.id || url.searchParams.get("messageId") || url.searchParams.get("id") || "").trim();
-  const text =
-    typeof payload.text === "string"
-      ? payload.text.trim()
-      : (url.searchParams.get("text") || "").trim();
-  const senderId = (payload.senderId || url.searchParams.get("senderId") || "").trim();
-
-  if (!conversationId || !messageId || !text) {
-    throw new HttpError(400, "Missing fields");
-  }
-
-  if (text.length > MAX_MESSAGE_LENGTH) {
+  const params = new URL(request.url).searchParams;
+  const field = name => stringField(payload[name] || params.get(name));
+  const conversationId = field("conversationId");
+  const messageId = field("messageId") || field("id");
+  const senderId = field("senderId");
+  const deleting = request.method === "DELETE";
+  const text = field("text");
+  if (!conversationId || !messageId || (!deleting && !text)) throw new HttpError(400, "Missing fields");
+  if (!deleting && text.length > MAX_MESSAGE_LENGTH) {
     throw new HttpError(400, `Message must be ${MAX_MESSAGE_LENGTH} characters or fewer`);
   }
   const isAdmin = isAdminRequest(request, env);
-  const token =
-    payload.clientToken ||
-    request.headers.get("X-Client-Token") ||
-    new URL(request.url).searchParams.get("token") ||
-    "";
-
-  const conversation = await readConversation(env, conversationId);
-  if (!conversation) {
-    throw new HttpError(404, "Conversation not found");
-  }
-
-  if (!isAdmin) {
-    if (!token || token !== conversation.token) {
+  const token = payload.clientToken || request.headers.get("X-Client-Token") || params.get("token");
+  const { message, changed } = await mutateConversation(env, conversationId, (messages, conversation, changeSeq) => {
+    if (!isAdmin && (!token || token !== conversation.token)) throw new HttpError(403, "Unauthorized");
+    const message = messages.find(item => item.id === messageId);
+    if (!message) throw new HttpError(404, "Message not found");
+    if (!isAdmin && (!senderId || senderId !== message.senderId || message.role === "support")) {
       throw new HttpError(403, "Unauthorized");
     }
-  }
-
-  const messages = parseMessagesJson(conversation.messagesJson);
-  const index = messages.findIndex((item) => item.id === messageId);
-  if (index === -1) {
-    throw new HttpError(404, "Message not found");
-  }
-  const message = messages[index];
-  if (message.deletedAt || (isAdmin && payload.expectedRevision !== undefined &&
-      payload.expectedRevision !== (message.editedAt || message.createdAt))) {
-    throw new HttpError(409, "Message changed");
-  }
-  if (isAdmin && message.role !== "support") throw new HttpError(403, "Only staff replies can be edited");
-  if (!isAdmin) {
-    if (!senderId || senderId !== message.senderId || message.role === "support") {
-      throw new HttpError(403, "Unauthorized");
+    if (isAdmin && !deleting && message.role !== "support") throw new HttpError(403, "Only staff replies can be edited");
+    if (deleting && message.deletedAt) return { unchanged: true, result: { message } };
+    if (message.deletedAt || (isAdmin && payload.expectedRevision !== undefined &&
+        payload.expectedRevision !== (message.editedAt || message.createdAt))) {
+      throw new HttpError(409, "Message changed");
     }
-  }
-
-  const now = Math.max(Date.now(), (message.editedAt || message.createdAt) + 1);
-  const editedBy = isAdmin ? "admin" : senderId;
-  const updated = {
-    ...message,
-    text,
-    editedAt: now,
-    editedBy,
-  };
-  if (!message.originalText && message.text !== text) {
-    updated.originalText = message.text;
-  }
-  messages[index] = updated;
-  if (updated.requestId?.startsWith("discord:")) updated.discordCorrection = true;
-  const lastVisible = getLastVisibleMessage(messages);
-  await updateConversationRecord(env, conversationId, messages, lastVisible, conversation.messagesJson);
-  relayMessageToDiscord(updated, env, ctx);
-
-  return jsonResponse({ ok: true, message: updated, discordSync: true }, 200, request, env);
-}
-
-async function handleDeleteMessage(request, env, ctx) {
-  ensureDb(env);
-  const payload = await readJson(request);
-  const url = new URL(request.url);
-  const conversationId = (payload.conversationId || url.searchParams.get("conversationId") || "").trim();
-  const messageId = (payload.messageId || payload.id || url.searchParams.get("messageId") || url.searchParams.get("id") || "").trim();
-  const senderId = (payload.senderId || url.searchParams.get("senderId") || "").trim();
-
-  if (!conversationId || !messageId) {
-    throw new HttpError(400, "Missing fields");
-  }
-
-  const isAdmin = isAdminRequest(request, env);
-  const token =
-    payload.clientToken ||
-    request.headers.get("X-Client-Token") ||
-    new URL(request.url).searchParams.get("token") ||
-    "";
-
-  const conversation = await readConversation(env, conversationId);
-  if (!conversation) {
-    throw new HttpError(404, "Conversation not found");
-  }
-
-  if (!isAdmin) {
-    if (!token || token !== conversation.token) {
-      throw new HttpError(403, "Unauthorized");
-    }
-  }
-
-  const messages = parseMessagesJson(conversation.messagesJson);
-  const index = messages.findIndex((item) => item.id === messageId);
-  const target = index === -1 ? null : messages[index];
-  if (!target) {
-    throw new HttpError(404, "Message not found");
-  }
-
-  if (target.deletedAt) {
-    const responseBody = isAdmin ? { ok: true, message: target } : { ok: true };
-    return jsonResponse({ ...responseBody, discordSync: true }, 200, request, env);
-  }
-  if (isAdmin && payload.expectedRevision !== undefined &&
-      payload.expectedRevision !== (target.editedAt || target.createdAt)) {
-    throw new HttpError(409, "Message changed");
-  }
-
-  if (!isAdmin) {
-    if (!senderId || senderId !== target.senderId || target.role === "support") {
-      throw new HttpError(403, "Unauthorized");
-    }
-  }
-
-  const now = Math.max(Date.now(), (target.editedAt || target.createdAt) + 1);
-  const deletedBy = isAdmin ? "admin" : senderId;
-  const updated = {
-    ...target,
-    deletedAt: now,
-    deletedBy,
-  };
-  if (!updated.originalText) {
-    updated.originalText = target.originalText || target.text;
-  }
-  messages[index] = updated;
-  const lastVisible = getLastVisibleMessage(messages);
-  await updateConversationRecord(env, conversationId, messages, lastVisible, conversation.messagesJson);
-  relayMessageToDiscord(updated, env, ctx);
-
-  const responseBody = isAdmin ? { ok: true, message: updated } : { ok: true };
-  return jsonResponse({ ...responseBody, discordSync: true }, 200, request, env);
+    if (!deleting && text === message.text) return { unchanged: true, result: { message } };
+    reviseMessage(message, changeSeq, deleting, text, isAdmin ? "admin" : senderId);
+    if (!deleting && message.requestId.startsWith("discord:")) message.discordCorrection = true;
+    return { result: { message, changed: true } };
+  });
+  if (changed) relayMessageToDiscord(message, env, ctx);
+  const body = deleting && !isAdmin ? {} : { message: projectMessage(message, isAdmin) };
+  return jsonResponse({ ok: true, ...body, discordSync: true }, 200, request, env);
 }
 
 async function readJson(request) {
@@ -907,10 +720,12 @@ async function readJson(request) {
     return {};
   }
   try {
-    return JSON.parse(raw);
-  } catch (error) {
+    const payload = JSON.parse(raw);
+    if (payload && typeof payload === "object" && !Array.isArray(payload)) return payload;
+  } catch {
     throw new HttpError(400, "Invalid JSON");
   }
+  throw new HttpError(400, "Expected a JSON object");
 }
 
 async function listConversations(env) {
@@ -967,7 +782,7 @@ async function readConversation(env, conversationId) {
     lastMessageRole: row.lastMessageRole || "",
     lastMessageSenderName: row.lastMessageSenderName || "",
     token: row.token || "",
-    messagesJson: row.messagesJson || "[]",
+    messagesJson: row.messagesJson,
     discordThreadId: row.discordThreadId || "",
     discordStarterMessageId: row.discordStarterMessageId || "",
   };
@@ -984,24 +799,30 @@ async function readConversationByDiscordThread(env, threadId) {
 }
 
 function parseMessagesJson(raw) {
-  if (!raw) {
-    return [];
+  let data;
+  try { data = JSON.parse(raw ?? "[]"); } catch { /* fail closed below */ }
+  if (!Array.isArray(data) || data.some(message => typeof message?.id !== "string" || !message.id) ||
+      new Set(data.map(message => message.id)).size !== data.length) {
+    throw new HttpError(500, "Conversation history unavailable");
   }
-  try {
-    const data = JSON.parse(raw);
-    return Array.isArray(data)
-      ? data.map((msg) => normalizeMessage(msg)).filter(Boolean)
-      : [];
-  } catch (error) {
-    return [];
-  }
+  const messages = data.map(normalizeMessage);
+  // Backward-compatible reads during deployment; migration 0004 assigns the
+  // same stable revisions before new writers start.
+  const maxSeq = latestChange(messages);
+  messages.forEach((message, index) => {
+    if (!message.changeSeq) message.changeSeq = maxSeq + index + 1;
+    if (!message.createdSeq) message.createdSeq = index + 1;
+  });
+  return messages.sort(compareMessageCreation);
+}
+
+function compareMessageCreation(a, b) {
+  return a.createdAt - b.createdAt || a.createdSeq - b.createdSeq || a.id.localeCompare(b.id);
 }
 
 function normalizeMessage(message) {
-  if (!message || typeof message !== "object") {
-    return null;
-  }
   return {
+    ...message,
     id: message.id || "",
     conversationId: message.conversationId || "",
     senderId: message.senderId || "",
@@ -1009,6 +830,7 @@ function normalizeMessage(message) {
     text: message.text || "",
     role: message.role || "user",
     createdAt: message.createdAt || 0,
+    createdSeq: Number.isSafeInteger(message.createdSeq) && message.createdSeq > 0 ? message.createdSeq : 0,
     editedAt: message.editedAt || null,
     editedBy: message.editedBy || "",
     deletedAt: message.deletedAt || null,
@@ -1017,57 +839,83 @@ function normalizeMessage(message) {
     replyToMessageId: message.replyToMessageId || "",
     requestId: message.requestId || "",
     discordCorrection: message.discordCorrection === true,
+    changeSeq: Number.isSafeInteger(message.changeSeq) && message.changeSeq > 0 ? message.changeSeq : 0,
   };
 }
 
-function readMessagesFromJson(messagesJson, { after = 0, limit = MAX_MESSAGES, includeDeleted }) {
-  const raw = parseMessagesJson(messagesJson).filter((item) => item && item.id);
-  let messages = raw;
-  if (!includeDeleted) {
-    messages = messages.filter((msg) => !msg.deletedAt)
-      .map(({ originalText, deletedAt, deletedBy, discordCorrection, ...visible }) => visible);
+// All visitor transports, including mutation responses and deletion deltas,
+// share this allowlist. Historical text and moderation identity stay private.
+function projectMessage(message, isAdmin) {
+  if (isAdmin) return message;
+  if (message.deletedAt) {
+    return { id: message.id, conversationId: message.conversationId, deleted: true, changeSeq: message.changeSeq };
   }
-  if (after) {
-    messages = messages.filter((msg) => (msg.createdAt || 0) > after);
-  }
-  if (messages.length > limit) {
-    messages = after ? messages.slice(0, limit) : messages.slice(-limit);
-  }
-  return messages;
+  const { id, conversationId, senderId, senderName, text, role, createdAt, createdSeq, editedAt, replyToMessageId, changeSeq } = message;
+  return { id, conversationId, senderId, senderName, text, role, createdAt, createdSeq, editedAt, replyToMessageId, changeSeq };
 }
 
-function getLastVisibleMessage(messages) {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (!messages[i].deletedAt) {
-      return messages[i];
-    }
-  }
-  return null;
+function readCursor(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const cursor = Number(value);
+  if (!Number.isSafeInteger(cursor) || cursor < 0) throw new HttpError(400, "Invalid cursor");
+  return cursor;
 }
 
-async function updateConversationRecord(env, conversationId, messages, lastVisible, previous) {
-  const lastMessageAt = lastVisible ? lastVisible.createdAt || 0 : 0;
-  const lastMessagePreview = lastVisible ? previewText(lastVisible.text || "") : "";
-  const lastMessageRole = lastVisible ? lastVisible.role || "user" : "";
-  const lastMessageSenderName = lastVisible ? lastVisible.senderName || "" : "";
-  const write = await env.DB.prepare(
-    `UPDATE conversations
-      SET last_message_at = ?,
-          last_message_preview = ?,
-          last_message_role = ?,
-          last_message_sender_name = ?,
-          messages_json = ?
-      WHERE id = ? AND messages_json IS ?`
-  ).bind(
-    lastMessageAt,
-    lastMessagePreview,
-    lastMessageRole,
-    lastMessageSenderName,
-    JSON.stringify(messages),
-    conversationId,
-    previous
-  ).run();
-  if ((write.meta?.changes ?? write.changes) === 0) throw new HttpError(409, "Conversation changed");
+function readMessagePage(messagesJson, { cursor = null, after = 0, limit = MAX_MESSAGES, isAdmin }) {
+  const messages = parseMessagesJson(messagesJson);
+  const latest = latestChange(messages);
+  if (cursor !== null) {
+    const changed = messages.filter((message) => message.changeSeq > cursor)
+      .sort((a, b) => a.changeSeq - b.changeSeq);
+    const page = changed.slice(0, limit);
+    return {
+      messages: page.map((message) => projectMessage(message, isAdmin)),
+      cursor: page.length ? page[page.length - 1].changeSeq : Math.max(cursor, latest),
+      hasMore: changed.length > limit,
+    };
+  }
+  // `after` is retained for older consumers. New clients must use `cursor` to
+  // avoid timestamp ties and to receive privacy-safe deletion tombstones.
+  const visible = after
+    ? messages.filter((message) => message.createdAt > after && (isAdmin || !message.deletedAt))
+    : messages.filter((message) => isAdmin || !message.deletedAt);
+  const page = after ? visible.slice(0, limit) : visible.slice(-limit);
+  const remaining = after ? visible.slice(limit) : [];
+  // A legacy timestamp page must not advance a new cursor beyond an omitted
+  // change. Replaying a newer selected message is safe; skipping a change is not.
+  const nextCursor = remaining.reduce((min, message) => Math.min(min, message.changeSeq - 1), latest);
+  return { messages: page.map((message) => projectMessage(message, isAdmin)), cursor: nextCursor, hasMore: remaining.length > 0 };
+}
+
+function latestChange(messages) {
+  return messages.reduce((max, message) => Math.max(max, message.changeSeq), 0);
+}
+
+async function mutateConversation(env, conversationId, mutate, allowCreate = false) {
+  for (let attempt = 0; attempt < MAX_MUTATION_RETRIES; attempt++) {
+    const conversation = await readConversation(env, conversationId);
+    if (!conversation && !allowCreate) throw new HttpError(404, "Conversation not found");
+    const messages = parseMessagesJson(conversation?.messagesJson);
+    const mutation = mutate(messages, conversation, latestChange(messages) + 1);
+    if (mutation.unchanged) return mutation.result;
+    const last = messages.findLast(message => !message.deletedAt);
+    const values = [JSON.stringify(messages), last?.createdAt || 0, previewText(last?.text || ""),
+      last?.role || "", last?.senderName || "", conversationId];
+    // Commit the first token with the first message. On conflict, repeat all
+    // authorization, reply target and revision checks against the winning row.
+    const write = conversation
+      ? env.DB.prepare('UPDATE conversations SET messages_json = ?, last_message_at = ?, ' +
+          'last_message_preview = ?, last_message_role = ?, last_message_sender_name = ? ' +
+          "WHERE id = ? AND messages_json = ? AND COALESCE(token, '') = ?")
+        .bind(...values, conversation.messagesJson, conversation.token)
+      : env.DB.prepare('INSERT INTO conversations (messages_json, last_message_at, last_message_preview, ' +
+          'last_message_role, last_message_sender_name, id, name, created_at, token) ' +
+          'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO NOTHING')
+        .bind(...values, last.senderName || "Guest " + conversationId, last.createdAt, mutation.result.clientToken);
+    const result = await write.run();
+    if ((result.meta?.changes ?? result.changes) === 1) return mutation.result;
+  }
+  throw new HttpError(503, "Conversation busy. Please retry.");
 }
 
 function previewText(text) {
@@ -1136,9 +984,9 @@ async function requireDiscordBridge(request, env) {
 function isAdminRequest(request, env) {
   const headerKey = request.headers.get("X-Admin-Key") || "";
   const url = new URL(request.url);
-  if (env.STAFF_SERVICE_KEY && headerKey === env.STAFF_SERVICE_KEY &&
+  if (stringField(env.STAFF_SERVICE_KEY) && headerKey === env.STAFF_SERVICE_KEY &&
       ["/api/conversations", "/api/messages"].includes(url.pathname)) return true;
-  if (!env.ADMIN_KEY) return false;
+  if (!stringField(env.ADMIN_KEY)) return false;
   const queryKey = url.searchParams.get("adminKey") || "";
   const provided = headerKey || queryKey;
   return provided && provided === env.ADMIN_KEY;
@@ -1146,6 +994,7 @@ function isAdminRequest(request, env) {
 
 function requireAdmin(request, env) {
   if (!isAdminRequest(request, env)) {
+    if (!stringField(env.ADMIN_KEY)) throw new HttpError(503, "Admin API not configured");
     throw new HttpError(403, "Unauthorized");
   }
 }

@@ -40,6 +40,8 @@ let editing = null
 let previousDraft = ''
 let files = []
 let last = 0
+let cursor = null
+let snapshotCursor = 0
 let streaming = false
 let online = navigator.onLine
 let available = false
@@ -86,7 +88,7 @@ async function api(path, method = 'GET', payload) {
 async function presence() {
   try {
     available = (await api('presence')).online
-    if (!token || !streaming) connection(true)
+    connection(true)
   } catch { connection(false) }
 }
 function refresh() {
@@ -226,6 +228,8 @@ function messageNode(msg) {
   const mine = msg.role === 'user' && msg.senderId === id
   const row = element('article', mine ? 'mine' : '')
   row.dataset.revision = msg.editedAt || msg.createdAt
+  row.dataset.created = msg.createdAt
+  row.dataset.sequence = msg.createdSeq || 0
   const bubble = element('div', 'bubble')
   const { body, urls } = attachments(msg.text)
   // Markdown-it escapes HTML. Remote images are disabled except the media hosts above.
@@ -259,9 +263,37 @@ function messageNode(msg) {
 }
 let followMedia = true
 scroller.addEventListener('scroll', () => { followMedia = nearBottom() })
+function insertMessage(row, msg) {
+  // Changes arrive in revision order. An edit can push a new post onto a later page.
+  const date = new Date(msg.createdAt).toDateString()
+  const day = () => element('div', 'day', date === new Date().toDateString() ? 'Today' : date)
+  if (msg.createdAt <= last) {
+    const next = [...log.querySelectorAll('article[data-created]')].find(node =>
+      Number(node.dataset.created) > msg.createdAt ||
+      (Number(node.dataset.created) === msg.createdAt && Number(node.dataset.sequence) > msg.createdSeq))
+    if (next) {
+      if (new Date(Number(next.dataset.created)).toDateString() === date) {
+        next.before(row)
+      } else {
+        const heading = next.previousElementSibling
+        const previous = heading.previousElementSibling
+        if (previous && new Date(Number(previous.dataset.created)).toDateString() === date) heading.before(row)
+        else heading.before(day(), row)
+      }
+      return
+    }
+  }
+  if (!last || new Date(last).toDateString() !== date) log.append(day())
+  last = msg.createdAt
+  log.append(row)
+}
 function showMessages(messages, initial = false, force = false) {
   const follow = initial || force || nearBottom()
   for (const msg of messages) {
+    if (msg.deleted) {
+      removeMessage(msg.id)
+      continue
+    }
     if (removed.has(msg.id)) continue
     const existing = nodes.get(msg.id)
     if (existing) {
@@ -272,14 +304,9 @@ function showMessages(messages, initial = false, force = false) {
       }
       continue
     }
-    const date = new Date(msg.createdAt).toDateString()
-    if (!last || new Date(last).toDateString() !== date) {
-      log.append(element('div', 'day', date === new Date().toDateString() ? 'Today' : date))
-    }
-    last = Math.max(last, msg.createdAt)
     const row = messageNode(msg)
     nodes.set(msg.id, row)
-    log.append(row)
+    insertMessage(row, msg)
     if (!initial && msg.role !== 'user') {
       supportTyping(false)
       if (!follow) $('latest').hidden = false
@@ -306,6 +333,14 @@ function cancelEdit() {
   input.focus()
 }
 $('cancel').onclick = cancelEdit
+function removeMessage(messageId) {
+  if (editing?.msg.id === messageId) cancelEdit()
+  removed.add(messageId)
+  nodes.get(messageId)?.remove()
+  nodes.delete(messageId)
+  log.querySelectorAll('.day').forEach(day => { if (!day.nextElementSibling?.matches('article')) day.remove() })
+  if (!nodes.size) last = 0
+}
 function confirmDelete(msg) {
   if (busy || editing) return
   const dialog = $('delete-dialog')
@@ -318,10 +353,7 @@ function confirmDelete(msg) {
     try {
       await api('messages', 'DELETE', { messageId: msg.id })
       historyVersion++
-      removed.add(msg.id)
-      nodes.get(msg.id)?.remove()
-      nodes.delete(msg.id)
-      log.querySelectorAll('.day').forEach(day => { if (!day.nextElementSibling?.matches('article')) day.remove() })
+      removeMessage(msg.id)
       showMessages([])
     } catch (err) { notice(err.message, true) }
     finally { busy = false; refresh() }
@@ -354,7 +386,7 @@ function attach(list) {
     media.src = item.preview
     media.title = file.name
     if (video) media.muted = media.playsInline = true
-    const remove = button('×', () => removeFile(item))
+    const remove = button('×', () => { if (!busy) removeFile(item) })
     remove.setAttribute('aria-label', 'Remove ' + file.name)
     item.node.append(media, element('small', '', (video ? '▶ ' : '') + (file.size / 1048576).toFixed(1) + ' MB'), remove)
     $('previews').append(item.node)
@@ -450,6 +482,7 @@ $('message-form').onsubmit = async event => {
       for (const item of files) removeFile(item)
       if (input.value === original) draft('')
       historyVersion++
+      if (!streaming && data.message.changeSeq === 1) cursor = 1
       showMessages([data.message], false, true)
       listen()
     }
@@ -469,6 +502,7 @@ async function listen() {
   streaming = true
   try {
     const query = new URLSearchParams({ conversationId: id, after: last })
+    if (cursor !== null) query.set('cursor', cursor)
     const res = await fetch('/api/stream?' + query, { headers: { 'X-Client-Token': token } })
     if (!res.ok) throw new Error()
     connection(true)
@@ -482,7 +516,15 @@ async function listen() {
       while ((end = buffer.indexOf('\n\n')) !== -1) {
         const frame = buffer.slice(0, end)
         buffer = buffer.slice(end + 2)
-        if (frame.startsWith('event: messages')) showMessages(JSON.parse(frame.slice(frame.indexOf('data: ') + 6)).messages)
+        // Cursor-aware streams prefix the event with an SSE id line.
+        if (/^event: messages$/m.test(frame)) {
+          const page = JSON.parse(frame.slice(frame.indexOf('data: ') + 6))
+          if (cursor !== null && page.cursor <= cursor) continue
+          historyVersion++
+          // Don't surface edits to older messages outside the loaded snapshot.
+          showMessages(page.messages.filter(msg => !msg.createdSeq || msg.createdSeq > snapshotCursor || nodes.has(msg.id)))
+          cursor = page.cursor ?? null
+        }
         if (frame.startsWith('event: typing')) supportTyping(true)
         if (frame.startsWith('event: reply') || frame.startsWith('event: refresh')) {
           if (frame.startsWith('event: reply')) supportTyping(false)
@@ -508,15 +550,9 @@ async function loadHistory(initial) {
   const data = await api('messages?' + query)
   if (version !== historyVersion) return
   const visible = new Set(data.messages.map(m => m.id))
-  for (const old of before) {
-    if (visible.has(old)) continue
-    if (editing?.msg.id === old) cancelEdit()
-    removed.add(old)
-    nodes.get(old)?.remove()
-    nodes.delete(old)
-  }
-  log.querySelectorAll('.day').forEach(day => { if (!day.nextElementSibling?.matches('article')) day.remove() })
-  if (!nodes.size) last = 0
+  for (const old of before) if (!visible.has(old)) removeMessage(old)
+  cursor = data.cursor ?? null
+  snapshotCursor = cursor ?? 0
   showMessages(data.messages, initial)
 }
 document.addEventListener('visibilitychange', () => {
